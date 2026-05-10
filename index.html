@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Wandelen in West Betuwe</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="welcome-overlay" class="hidden">
+    <div class="modal">
+      <h2>Welkom!</h2>
+      <p>Wandelroutes in gemeente West Betuwe. Klik links op een route om hem te bekijken, of ga naar <strong>Mijn routes</strong> om je eigen rondjes op te slaan.</p>
+      <button id="welcome-begin">Beginnen</button>
+    </div>
+  </div>
+  <div id="offline-banner" class="hidden">Geen internetverbinding — eigen routes blijven zichtbaar, kaart kan beperkt werken.</div>
+  <header>
+    <h1>Wandelen in West Betuwe</h1>
+    <nav class="tabs">
+      <button id="tab-existing" class="tab active">Bestaande routes</button>
+      <button id="tab-own" class="tab">Mijn routes</button>
+      <button id="btn-here" class="tab">Waar ben ik?</button>
+      <button id="toggle-large" class="tab" aria-pressed="false">A+</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="list-pane" class="pane">
+      <div id="existing-controls">
+        <div class="controls-row">
+          <input type="search" id="search-existing" placeholder="Zoek op naam of dorp…">
+        </div>
+        <button type="button" id="filters-toggle" class="filters-toggle" aria-expanded="false">Filters tonen ▾</button>
+        <div id="filters-panel" class="filters-panel hidden">
+          <label class="filter-field">
+            <span>Sorteer op</span>
+            <select id="sort-existing">
+              <option value="name">Naam (A–Z)</option>
+              <option value="dist-asc">Afstand, kort naar lang</option>
+              <option value="dist-desc">Afstand, lang naar kort</option>
+            </select>
+          </label>
+          <label class="filter-field">
+            <span>Soort route</span>
+            <select id="filter-shape">
+              <option value="all">Alles</option>
+              <option value="loop">Alleen rondjes</option>
+              <option value="linear">Alleen lineair</option>
+            </select>
+          </label>
+          <label class="filter-field">
+            <span>Welk dorp?</span>
+            <select id="filter-village">
+              <option value="all">Alle dorpen</option>
+            </select>
+          </label>
+          <div class="filter-field range-field">
+            <span>Afstand</span>
+            <div class="range-inputs">
+              <input type="number" id="filter-min-km" min="0" step="0.5" placeholder="min">
+              <span>–</span>
+              <input type="number" id="filter-max-km" min="0" step="0.5" placeholder="max">
+              <span>km</span>
+            </div>
+          </div>
+        </div>
+        <button type="button" id="poi-toggle" class="filters-toggle" aria-expanded="false">POI's <span id="poi-count" class="poi-badge"></span> ▾</button>
+        <div id="poi-panel" class="filters-panel hidden">
+          <label class="poi-filter"><input type="checkbox" data-cat="benches" checked> 🪑 Bankjes</label>
+          <label class="poi-filter"><input type="checkbox" data-cat="drinking" checked> 💧 Drinkwater</label>
+          <label class="poi-filter"><input type="checkbox" data-cat="viewpoints" checked> 👁 Uitzichtpunten</label>
+          <label class="poi-filter"><input type="checkbox" data-cat="shelters" checked> ⛺ Schuilplaatsen</label>
+          <label class="poi-filter"><input type="checkbox" data-cat="churches" checked> ⛪ Kerken (monumentaal)</label>
+          <label class="poi-filter"><input type="checkbox" data-cat="monuments" checked> 🏛 Andere monumenten</label>
+          <span id="poi-status" class="meta"></span>
+        </div>
+      </div>
+      <div id="list-existing" class="list">Laden…</div>
+      <div id="list-own" class="list hidden"></div>
+    </section>
+    <section id="map-pane" class="pane">
+      <div id="map"></div>
+      <details id="elevation-profile" hidden>
+        <summary>Hoogteprofiel</summary>
+        <div id="elevation-svg-container"></div>
+        <div id="elevation-meta"></div>
+      </details>
+    </section>
+  </main>
+
+  <div id="mode-chooser" class="hidden">
+    <div class="modal mode-modal">
+      <h2>Wat wil je doen?</h2>
+      <button type="button" id="mode-plan" class="mode-btn">
+        <strong>Route plannen</strong>
+        <span class="meta">Laat de app een wandelroute voor je maken over paden en wegen</span>
+      </button>
+      <button type="button" id="mode-log" class="mode-btn">
+        <strong>Route loggen</strong>
+        <span class="meta">Ik heb al gewandeld en wil het bewaren</span>
+      </button>
+      <button type="button" id="mode-cancel">Annuleren</button>
+    </div>
+  </div>
+
+  <div id="form-overlay" class="hidden">
+    <form id="own-form">
+      <h2 id="form-title">Nieuwe route</h2>
+      <label>Naam*<input type="text" id="f-name" required></label>
+      <label>Datum<input type="date" id="f-date"></label>
+      <label>Afstand (km)<input type="number" id="f-distance" min="0" step="0.1"></label>
+
+      <fieldset class="endpoint-field">
+        <legend>Startpunt</legend>
+        <input type="text" id="f-start-address" placeholder="Typ een adres of klik op de kaart">
+        <div class="endpoint-row">
+          <button type="button" id="f-start-lookup">Zoek adres</button>
+          <button type="button" id="f-start-pick">Kies op kaart</button>
+          <span id="f-start-status" class="meta"></span>
+        </div>
+      </fieldset>
+
+      <fieldset class="endpoint-field">
+        <legend>Eindpunt</legend>
+        <input type="text" id="f-end-address" placeholder="Typ een adres of klik op de kaart">
+        <div class="endpoint-row">
+          <button type="button" id="f-end-lookup">Zoek adres</button>
+          <button type="button" id="f-end-pick">Kies op kaart</button>
+          <button type="button" id="f-end-same">Zelfde als start (rondje)</button>
+          <span id="f-end-status" class="meta"></span>
+        </div>
+      </fieldset>
+
+      <label>Notitie<textarea id="f-note" rows="3"></textarea></label>
+
+      <div id="planner-fields" class="hidden">
+        <label class="planner-loop-row">
+          <input type="checkbox" id="f-is-loop">
+          Dit is een rondje (eind = start)
+        </label>
+        <label id="f-target-km-label" class="hidden">
+          Gewenste afstand (km)
+          <input type="number" id="f-target-km" min="1" max="30" step="0.5" value="5">
+        </label>
+        <div class="planner-actions">
+          <button type="button" id="f-generate">Maak route</button>
+          <button type="button" id="f-alternative" class="hidden">Ander voorstel</button>
+        </div>
+        <span id="f-generate-status" class="meta"></span>
+        <button type="button" id="f-import-gpx">Importeer GPX</button>
+        <input type="file" id="f-gpx-file" accept=".gpx" hidden>
+      </div>
+
+      <div class="form-buttons">
+        <button type="button" id="f-cancel">Annuleren</button>
+        <button type="submit" id="f-save" disabled>Opslaan</button>
+      </div>
+    </form>
+  </div>
+  <div id="pick-banner" class="hidden">Klik op de kaart om het startpunt te kiezen… <button id="pick-cancel">Annuleren</button></div>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
