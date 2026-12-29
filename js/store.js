@@ -88,7 +88,8 @@ export function activeWalk() {
   const route = cleanRoute(w.route);
   if (!route) return null;
   const snap = w.snap && typeof w.snap === 'object' && !Array.isArray(w.snap) ? w.snap : {};
-  return { route, reversed: w.reversed === true, snap };
+  // De speurtocht wordt door de app zelf nagekeken (cleanQuest); hier gaat hij ongelezen door
+  return { route, reversed: w.reversed === true, snap, quest: w.quest };
 }
 
 export function setActiveWalk(value) {

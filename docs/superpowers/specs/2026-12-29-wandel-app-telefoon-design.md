@@ -242,6 +242,12 @@ Keuzes op het scherm: afstand van 1 tot 25 km (plus en min, en vaste knoppen), w
 
 Een POI toont onder "Wist je dit?" een korte tekst uit Wikipedia of het rijksmonumentenregister, letterlijk overgenomen en met bronlink. Zie `build-data/README.md`.
 
+### Speurtocht (akkoord van 29 december)
+
+Bij een route, vast of zelf gemaakt, staat de knop "Start speurtocht" als er minstens drie punten met een vraag langs liggen. De app kiest drie tot acht punten, verspreid over de route. Komt de wandelaar binnen 35 m van zo'n punt, dan verschijnt een vraag met drie antwoorden. Na het antwoord volgt de volledige bronzin met bronlink. De vraagpunten staan als pin op de kaart en kleuren groen of rood. Aan het eind staat de score; gemiste vragen kunnen dan alsnog. De speurtocht wordt met de wandeling bewaard en overleeft het sluiten van de app.
+
+De vragen verzinnen niets: een zin uit het feitje waarin het jaartal of de eeuw is weggelaten, de soort rijksmonument volgens het register, of het jaar van inschrijving. Kijkvragen over wat er ter plaatse te zien is zitten er niet in, want dat is niet te controleren. `js/quest.js` maakt de vragen; `tests-js/quest.test.mjs` controleert voor elk feitje in de data dat het goede antwoord de bronzin teruggeeft.
+
 ## Offline
 
 - Een service worker bewaart bij het eerste bezoek de app zelf, de bibliotheken en alle bestanden in `data/`.

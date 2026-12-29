@@ -5,6 +5,7 @@ import { createWalk, muteOffRoute, nextPoi, snapshot, update as updateWalk } fro
 import { generateLoops } from './generator.js';
 import { decodeNetwork } from './network.js';
 import { generateLocalLoops } from './loops.js';
+import { buildQuest, cleanQuest, monumentKinds, questScore } from './quest.js';
 import * as store from './store.js';
 
 const L = window.L;
@@ -27,7 +28,7 @@ const IS_STANDALONE = window.matchMedia('(display-mode: standalone)').matches ||
 
 const state = {
   routes: [], pois: [], places: [], attribution: '',
-  preps: new Map(), along: new Map(),
+  preps: new Map(), along: new Map(), quests: new Map(), questKinds: [],
   proposals: [], proposalMeta: null, selectedProposal: 0,
   place: store.prefs.get('place', 'Geldermalsen'),
   length: store.prefs.get('length', ''),
@@ -36,7 +37,7 @@ const state = {
   reversed: false,
 };
 
-let map, baseBrt, baseLucht, overviewLayer, routeLayer, poiLayer, meMarker, meCircle;
+let map, baseBrt, baseLucht, overviewLayer, routeLayer, poiLayer, questLayer, meMarker, meCircle;
 let watchId = null;
 let walk = null;          // { route, state, follow, wakeLock, lastSave, gotFix }
 let audioCtx = null;
@@ -57,6 +58,7 @@ async function loadData() {
     && Array.isArray(r.line) && r.line.length >= 2 && r.line.every((q) => Array.isArray(q) && point(q[0], q[1])) && Array.isArray(r.start) && point(r.start[0], r.start[1]));
   state.attribution = typeof routes.attribution === 'string' ? routes.attribution : '';
   state.pois = pois.pois.filter((q) => q && typeof q.id === 'string' && Object.hasOwn(POI, q.cat) && point(q.lat, q.lng));
+  state.questKinds = monumentKinds(state.pois);
   state.places = places.places.filter((q) => q && typeof q.name === 'string' && point(q.lat, q.lng) && q.inside && q.kind !== 'hamlet');
   if (!state.places.some((p) => p.name === state.place) && state.place !== 'Bij mij') state.place = 'Geldermalsen';
 }
@@ -119,6 +121,7 @@ function initMap() {
   overviewLayer = L.layerGroup();
   routeLayer = L.layerGroup().addTo(map);
   poiLayer = L.layerGroup().addTo(map);
+  questLayer = L.layerGroup().addTo(map);
   // Verschuift ze de kaart zelf, dan springt hij niet meer terug naar haar positie tot ze op "Waar ben ik" tikt.
   // De vingerbeweging zelf telt ook: vlak na een nieuwe meting meldt Leaflet het slepen niet altijd.
   const stopFollowing = () => { if (walk) walk.follow = false; };
@@ -293,6 +296,7 @@ function setView(view, { title = '', back = null } = {}) {
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('active', a.dataset.tab === view));
   $('#map-buttons').innerHTML = '';
   $('#walk').innerHTML = '';
+  if (questLayer) questLayer.clearLayers();
   window.scrollTo(0, 0);
 }
 
@@ -429,6 +433,7 @@ function renderRoute(id) {
     <p class="where">${route.place ? `Start bij ${esc(route.place)}` : ''}${route.operator ? ` · ${esc(route.operator)}` : ''}</p>
     <div class="stack" style="margin-top:14px">
       <button class="btn primary" data-action="start-walk">Start wandeling</button>
+      ${questFor(route, reversed) ? `<button class="btn quest" data-action="start-quest">🔎 Start speurtocht<small>${questFor(route, reversed).stops.length} vragen onderweg</small></button>` : ''}
       <a class="btn" href="${mapsUrl}" target="_blank" rel="noopener">Breng mij naar de start</a>
       ${route.loop ? `<button class="btn plain" data-action="reverse">Andere kant op lopen</button>` : ''}
       ${isProposal || !saved
@@ -582,7 +587,7 @@ function setProposals(picked, fromName) {
     unpaved: Number.isFinite(c.unpaved) ? c.unpaved : null,
     preferCount: prefer.size && Number.isFinite(c.preferCount) ? c.preferCount : null,
   }));
-  for (const key of [...state.preps.keys()]) if (key.startsWith('voorstel')) { state.preps.delete(key); state.along.delete(key); }
+  for (const key of [...state.preps.keys()]) if (key.startsWith('voorstel')) { state.preps.delete(key); state.along.delete(key); state.quests.delete(key); }
   state.selectedProposal = 0;
 }
 
@@ -734,11 +739,107 @@ async function requestWakeLock() {
   }
 }
 
-function startWalk(route, reversed, saved = null) {
+// ---------- Speurtocht ----------
+
+const QUEST_NEAR_M = 35;   // zo dichtbij een vraagpunt verschijnt de vraag
+
+// De speurtocht bij een route in een looprichting, of null als er te weinig punten met een vraag liggen.
+// Per route en richting één keer gekozen, zodat het aantal op de knop klopt met wat ze krijgt.
+function questFor(route, reversed) {
+  const key = route.id + (reversed ? ':r' : '');
+  if (!state.quests.has(key)) {
+    const prep = prepFor(route, reversed);
+    const quest = buildQuest(alongFor(route, reversed), prep.total, Math.random, state.questKinds);
+    if (quest) for (const stop of quest.stops) stop.at = pointAt(prep, stop.along);
+    state.quests.set(key, quest);
+  }
+  return state.quests.get(key);
+}
+
+// Een verse kopie om te lopen: de antwoorden horen bij deze wandeling, niet bij de route
+function freshQuest(quest) {
+  return { stops: quest.stops.map((s) => ({ ...s, q: { ...s.q, options: [...s.q.options] }, given: null })) };
+}
+
+function saveWalk() {
+  store.setActiveWalk({ route: walk.route, reversed: walk.reversed, snap: snapshot(walk.state), quest: walk.quest || undefined });
+}
+
+function drawQuestMarkers() {
+  questLayer.clearLayers();
+  if (!walk || !walk.quest) return;
+  walk.quest.stops.forEach((stop, i) => {
+    const done = stop.given !== null;
+    const good = done && stop.given === stop.q.answer;
+    L.marker(stop.at, {
+      icon: L.divIcon({ className: '', html: `<div class="quest-pin${done ? (good ? ' good' : ' bad') : ''}">${done ? (good ? '✓' : '✗') : '?'}</div>`, iconSize: [34, 34], iconAnchor: [17, 17] }),
+      interactive: false, keyboard: false, zIndexOffset: 600, title: `Vraag ${i + 1}`,
+    }).addTo(questLayer);
+  });
+}
+
+// Een vraag openen: nooit twee tegelijk, en nooit een vraag die al beantwoord is
+function askQuestion(index) {
+  if (!walk || !walk.quest || walk.question) return false;
+  const stop = walk.quest.stops[index];
+  if (!stop || stop.given !== null) return false;
+  walk.question = { index, answered: false };
+  beep('poi');
+  return true;
+}
+
+function checkQuest(pos) {
+  if (!walk.quest || walk.question) return;
+  const index = walk.quest.stops.findIndex((s) => s.given === null && (haversine(pos, s.at) <= QUEST_NEAR_M || haversine(pos, [s.lat, s.lng]) <= QUEST_NEAR_M));
+  if (index >= 0) askQuestion(index);
+}
+
+function questStatus() {
+  const score = questScore(walk.quest);
+  return `Speurtocht: ${score.answered} van ${score.total} vragen gehad, ${score.right} goed`;
+}
+
+function questionCard() {
+  const { index, answered } = walk.question;
+  const stop = walk.quest.stops[index];
+  const label = (POI[stop.cat] || POI.monument)[1];
+  const head = `<div class="head"><span class="poi-icon" aria-hidden="true">🔎</span>
+    <div><h2>Vraag ${index + 1} van ${walk.quest.stops.length}</h2><span class="label">${esc(stop.name || label)}</span></div></div>`;
+  if (!answered) {
+    return `<div class="poi-card quest-card" role="dialog" aria-label="Vraag van de speurtocht">${head}
+      <p class="ask">${esc(stop.q.ask)}</p>
+      ${stop.q.quote ? `<p class="quote">${esc(stop.q.quote)}</p>` : ''}
+      <div class="stack">${stop.q.options.map((o, i) => `<button class="btn answer" data-action="quest-answer" data-answer="${i}">${esc(o)}</button>`).join('')}</div></div>`;
+  }
+  const right = stop.q.options[stop.q.answer];
+  const good = stop.given === stop.q.answer;
+  const poi = state.pois.find((x) => x.id === stop.id);
+  const source = poi && safeUrl(poi.factUrl)
+    ? `<a class="link" href="${esc(poi.factUrl)}" target="_blank" rel="noopener">${poi.factBy === 'wikipedia' ? 'Bron: Wikipedia (CC BY-SA)' : 'Bron: Rijksmonumentenregister'}</a>` : '';
+  const more = walk.quest.stops.some((x) => x.given === null);
+  return `<div class="poi-card quest-card" role="dialog" aria-label="Antwoord van de speurtocht">${head}
+    <p class="verdict ${good ? 'good' : 'bad'}">${good ? 'Goed!' : `Niet goed. Het was: ${esc(right)}`}</p>
+    ${stop.q.quote ? `<p class="quote">${esc(stop.q.quote.replace('____', right))}</p>` : (poi && poi.fact ? `<p class="quote">${esc(poi.fact)}</p>` : '')}
+    ${source}
+    <button class="btn primary" data-action="quest-next">${walk.finished && more ? 'Volgende vraag' : 'Verder'}</button></div>`;
+}
+
+// Het eindscherm van een speurtocht: de score, en de vragen die ze onderweg gemist heeft
+function showQuestEnd() {
+  const score = questScore(walk.quest);
+  const open = score.total - score.answered;
+  showModal(`<h2>Je bent er!</h2><p>${esc(walk.route.name)}: ${km(walk.route.km)}.</p>
+    <p class="score">${score.right} van ${score.total} goed</p>
+    ${open ? `<p>Je hebt ${open === 1 ? 'één vraag' : `${open} vragen`} onderweg gemist.</p>
+      <button class="btn" data-action="quest-missed">${open === 1 ? 'Die vraag alsnog doen' : 'Die vragen alsnog doen'}</button>` : ''}
+    <button class="btn primary" data-action="finish-walk" style="margin-top:12px">Klaar</button>`);
+}
+
+function startWalk(route, reversed, saved = null, quest = null) {
   unlockAudio();
   const line = prepFor(route, reversed).line;
-  walk = { route, reversed, state: createWalk(line, state.pois, saved || {}), follow: true, gotFix: false, lastSave: 0, last: null, geoError: null, cards: [] };
-  store.setActiveWalk({ route, reversed, snap: snapshot(walk.state) });
+  walk = { route, reversed, state: createWalk(line, state.pois, saved || {}), follow: true, gotFix: false, lastSave: 0, last: null, geoError: null, cards: [], quest, question: null, finished: false };
+  saveWalk();
   requestWakeLock();
   go('#/wandel');
 }
@@ -755,13 +856,17 @@ function renderWalk() {
   if (!walk) {
     const active = store.activeWalk();
     if (!active) return go('#/routes');
-    return startWalk(active.route, active.reversed, active.snap);
+    const prep = prepFor(active.route, active.reversed);
+    const quest = cleanQuest(active.quest);
+    if (quest) for (const stop of quest.stops) stop.at = pointAt(prep, Math.min(Math.max(stop.along, 0), prep.total));
+    return startWalk(active.route, active.reversed, active.snap, quest);
   }
   setView('wandel');
   drawRoute(walk.route, { reversed: walk.reversed !== walk.state.flipped, fit: !walk.gotFix });
   startWatching((err) => {
     if (walk) { walk.geoError = err; paintWalk(); }
   });
+  drawQuestMarkers();
   paintWalk();
 }
 
@@ -776,7 +881,12 @@ function onWalkPosition(pos, accuracy) {
     map.panTo(pos, { animate: true, duration: 0.5 });
   }
   for (const ev of result.events) {
-    if (ev.type === 'poi') { walk.cards.push(ev.poi); walk.fired = (walk.fired || 0) + 1; beep('poi'); }
+    if (ev.type === 'poi') {
+      // In een speurtocht komt bij een vraagpunt eerst de vraag: het kaartje zou het antwoord verklappen
+      const stopIndex = walk.quest ? walk.quest.stops.findIndex((s) => s.id === ev.poi.id) : -1;
+      if (stopIndex >= 0) { askQuestion(stopIndex); continue; }
+      walk.cards.push(ev.poi); walk.fired = (walk.fired || 0) + 1; beep('poi');
+    }
     if (ev.type === 'off') beep('off');
     if (ev.type === 'wrongway') {
       // Ze loopt andersom: de pijlen draaien mee
@@ -786,6 +896,13 @@ function onWalkPosition(pos, accuracy) {
     }
     if (ev.type === 'finish') {
       beep('finish');
+      walk.finished = true;
+      if (walk.quest) {
+        // Een vraag die nog openstaat mag ze eerst afmaken; daarna komt de score
+        walk.cards = [];
+        if (!walk.question) showQuestEnd();
+        continue;
+      }
       // Wat vlak bij het eindpunt ligt (een theetuin, een café) hoort bij de aankomst
       const nearby = walk.cards.splice(0).map((poi) => esc(poi.name || POI[poi.cat][1]));
       showModal(`<h2>Je bent er!</h2><p>${esc(walk.route.name)}: ${km(walk.route.km)}.</p>
@@ -793,10 +910,11 @@ function onWalkPosition(pos, accuracy) {
         <button class="btn primary" data-action="finish-walk">Klaar</button>`);
     }
   }
+  if (!walk.finished) checkQuest(pos);
   const now = Date.now();
   if (now - walk.lastSave > 5000 || result.events.length) {
     walk.lastSave = now;
-    store.setActiveWalk({ route: walk.route, reversed: walk.reversed, snap: snapshot(walk.state) });
+    saveWalk();
   }
   paintWalk();
 }
@@ -825,7 +943,8 @@ function paintWalk() {
     ? `<span class="poi-icon" aria-hidden="true">${POI[next.poi.cat][0]}</span><span>Volgende: ${esc(next.poi.name || POI[next.poi.cat][1])} over ${formatKm(next.dist)}</span>`
     : '<span>Geen punten meer tot het einde</span>';
   let cardHtml = '';
-  if (walk.cards.length) {
+  if (walk.question) cardHtml = questionCard();
+  else if (walk.cards.length) {
     const poi = walk.cards[0];
     const { label, html } = poiBody(poi);
     cardHtml = `<div class="poi-card" role="dialog" aria-label="Punt onderweg">
@@ -839,7 +958,7 @@ function paintWalk() {
       <div class="big">${r && r.approaching
         ? (r.distToRoute > 20000 ? 'Je bent ver van deze route' : `Nog ${formatKm(r.distToRoute)} tot de route`)
         : `Nog ${formatKm(remaining)} · c. ${formatDuration(minutesFor(remaining))}`}</div>
-      <div class="small">${esc(walk.route.name)}</div>
+      <div class="small">${walk.quest ? questStatus() : esc(walk.route.name)}</div>
     </div>
     ${alert || note}
     <div class="walk-bottom">
@@ -953,9 +1072,48 @@ const actions = {
     const id = state.currentRoute.id;
     startWalk(state.currentRoute, state.reversed && state.reversedFor === id);
   },
+  'start-quest': () => {
+    const route = state.currentRoute;
+    const reversed = state.reversed && state.reversedFor === route.id;
+    const quest = questFor(route, reversed);
+    if (!quest) return;
+    state.quests.delete(route.id + (reversed ? ':r' : ''));   // een volgende keer andere vragen
+    startWalk(route, reversed, null, freshQuest(quest));
+  },
+  'quest-answer': (el) => {
+    if (!walk || !walk.quest || !walk.question || walk.question.answered) return;
+    const given = Number(el.dataset.answer);
+    if (![0, 1, 2].includes(given)) return;
+    walk.quest.stops[walk.question.index].given = given;
+    walk.question.answered = true;
+    saveWalk();
+    drawQuestMarkers();
+    paintWalk();
+  },
+  'quest-next': () => {
+    if (!walk || !walk.quest || !walk.question || !walk.question.answered) return;
+    walk.question = null;
+    if (walk.finished) {
+      // Na aankomst: de gemiste vragen achter elkaar, daarna de score
+      const next = walk.asking ? walk.quest.stops.findIndex((s) => s.given === null) : -1;
+      if (next >= 0) askQuestion(next);
+      else { walk.asking = false; showQuestEnd(); }
+    }
+    paintWalk();
+  },
+  'quest-missed': () => {
+    if (!walk || !walk.quest || !walk.finished) return;
+    const next = walk.quest.stops.findIndex((s) => s.given === null);
+    if (next < 0) return;
+    closeModal();
+    walk.asking = true;
+    askQuestion(next);
+    paintWalk();
+  },
   resume: () => { unlockAudio(); go('#/wandel'); },
   'discard-walk': () => { store.setActiveWalk(null); renderRoutes(); },
   'stop-walk': () => showModal(`<h2>Wandeling stoppen?</h2>
+      ${walk && walk.quest ? `<p>${questStatus()}.</p>` : ''}
       <button class="btn danger" data-action="finish-walk">Ja, stop</button>
       <button class="btn primary" data-action="close-modal" style="margin-top:12px">Nee, verder wandelen</button>`),
   'finish-walk': () => {

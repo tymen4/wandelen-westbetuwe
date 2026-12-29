@@ -75,7 +75,7 @@ async function invariants(page) {
     const hit = (el) => { const r = el.getBoundingClientRect(); const x = Math.min(Math.max(r.left + r.width / 2, 1), innerWidth - 1), y = r.top + r.height / 2; if (y < 0 || y > innerHeight) return true; const t = document.elementFromPoint(x, y); return Boolean(t && (t === el || el.contains(t))); };
     let exits;
     if (modalOpen) exits = [...document.querySelectorAll('#modal [data-action]')];
-    else if (view === 'wandel') exits = [...document.querySelectorAll('[data-action="stop-walk"], [data-action="close-card"]')];
+    else if (view === 'wandel') exits = [...document.querySelectorAll('[data-action="stop-walk"], [data-action="close-card"], [data-action="quest-answer"], [data-action="quest-next"]')];
     else exits = [...document.querySelectorAll('.tabs a, [data-action="back"], [data-action="reload"]')];
     if (!exits.some((e) => vis(e) && hit(e))) out.push(`geen uitweg (scherm ${view}, venster ${modalOpen})`);
     for (const el of document.querySelectorAll('button, a, select')) {
@@ -238,13 +238,55 @@ const clean = async (page, where) => { const f = await invariants(page); expect(
   await check('knoppen uit de wandelmodus die nog een tik krijgen nadat de wandeling gestopt is', async () => {
     const { context, page } = await open();
     await page.goto(`${BASE}/index.html#/route/${tricht.id}`); await page.waitForSelector('[data-action="start-walk"]');
-    for (const action of ['mute-off', 'close-card', 'close-wake-note', 'close-flip-note', 'stop-walk', 'finish-walk', 'where']) {
+    for (const action of ['mute-off', 'close-card', 'close-wake-note', 'close-flip-note', 'quest-answer', 'quest-next', 'quest-missed', 'stop-walk', 'finish-walk', 'where']) {
       await page.evaluate((a) => { const b = document.createElement('button'); b.dataset.action = a; document.querySelector('#content').append(b); b.click(); b.remove(); }, action);
       await page.waitForTimeout(80);
       const errs = page.errors.splice(0);
       expect(errs.length === 0, `${action}: ${errs[0]}`);
     }
     await page.evaluate(() => { const m = document.querySelector('#modal'); if (!m.hidden) m.querySelector('[data-action]').click(); });
+    await context.close();
+  });
+
+  await check('bewaarde speurtocht die beschadigd is of scriptcode bevat: gewone wandeling of nette vraag, nooit een fout', async () => {
+    const evil = '<img src=x onerror="window.__hacked=1"><script>window.__hacked=1</script>';
+    const stop = (i, extra = {}) => ({ id: `s${i}`, name: `Punt ${i}`, cat: 'kerk', lat: tricht.line[0][0], lng: tricht.line[0][1], along: i * 400, given: null,
+      q: { kind: 'jaar', ask: 'Welk jaartal?', quote: 'Gebouwd in ____.', options: ['1800', '1850', '1900'], answer: 1 }, ...extra });
+    const broken = [
+      'x', 7, [], {}, { stops: null }, { stops: [1, 2, 3] }, { stops: [stop(1), stop(2)] },
+      { stops: [stop(1), stop(2), stop(3, { q: { kind: 'jaar', ask: 'x', quote: 'y', options: ['a', 'b'], answer: 0 } })] },
+      { stops: [stop(1), stop(2), stop(3, { given: 9 })] },
+      { stops: [stop(1), stop(2), stop(3, { lat: 'noord' })] },
+      { stops: Array.from({ length: 500 }, (_, i) => stop(i)) },
+      { stops: [stop(1), stop(2), stop(3, { q: { kind: 'constructor', ask: 'x', quote: 'y', options: ['a', 'b', 'c'], answer: 0 } })] },
+    ];
+    for (const quest of broken) {
+      const { context, page } = await open({ init: ([route, q]) => { localStorage.setItem('wwb2:walk', JSON.stringify({ route, reversed: false, snap: {}, quest: q })); }, initArg: [tricht, quest] });
+      await page.goto(`${BASE}/index.html`);
+      await page.waitForSelector('[data-action="resume"]');
+      await page.click('[data-action="resume"]');
+      await page.waitForSelector('.walk-top .big');
+      await page.waitForTimeout(400);
+      expect(page.errors.length === 0, `${JSON.stringify(quest).slice(0, 60)}: ${page.errors[0]}`);
+      expect((await page.locator('.quest-card, .quest-pin').count()) === 0, `${JSON.stringify(quest).slice(0, 60)}: beschadigde speurtocht toch gestart`);
+      await context.close();
+    }
+    // Geldig van vorm, vijandig van inhoud: de vraag verschijnt als tekst
+    const hostile = { stops: [1, 2, 3].map((i) => stop(i, { name: evil, along: i === 1 ? 0 : i * 400,
+      q: { kind: 'jaar', ask: evil, quote: evil + ' ____', options: [evil, evil + '2', evil + '3'], answer: 0 } })) };
+    const { context, page } = await open({ init: ([route, q]) => { localStorage.setItem('wwb2:walk', JSON.stringify({ route, reversed: false, snap: {}, quest: q })); }, initArg: [tricht, hostile] });
+    await page.goto(`${BASE}/index.html`);
+    await page.waitForSelector('[data-action="resume"]');
+    await page.click('[data-action="resume"]');
+    await page.waitForSelector('[data-action="quest-answer"]', { timeout: 8000 });
+    expect((await page.textContent('.quest-card .ask')) === evil, 'vraagtekst is niet als tekst getoond');
+    await page.click('[data-action="quest-answer"][data-answer="2"]');
+    await page.waitForSelector('.quest-card .verdict');
+    await page.click('[data-action="quest-next"]');
+    await page.waitForTimeout(300);
+    expect(!(await page.evaluate(() => window.__hacked)), 'scriptcode uit een bewaarde speurtocht is uitgevoerd');
+    expect(page.errors.length === 0, page.errors[0]);
+    expect((await page.locator('#walk img, #walk script').count()) === 0, 'opmaak uit de speurtocht in de pagina');
     await context.close();
   });
 

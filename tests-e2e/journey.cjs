@@ -357,6 +357,118 @@ async function audit(page, view) {
     await leaveWalk();
   });
 
+  // ---------- Speurtocht ----------
+  let questRoute = null;
+  const questState = () => page.evaluate(() => { const w = window.__wwb.getWalk(); return w && w.quest ? { stops: w.quest.stops, question: w.question, finished: w.finished } : null; });
+  await check('speurtocht: knop met het aantal vragen bij een route waar genoeg te vragen valt, en geen knop waar dat niet zo is', async () => {
+    await page.goto('about:blank');
+    await page.goto(BASE + '/index.html');
+    await page.waitForSelector('.card');
+    const found = await page.evaluate(async () => {
+      const Q = await import('./js/quest.js'); const G = await import('./js/geo.js');
+      const { routes, pois } = window.__wwb.state; const kinds = Q.monumentKinds(pois);
+      let best = null, none = null;
+      for (const r of routes) {
+        const prep = G.prepareLine(r.line);
+        const quest = Q.buildQuest(G.poisAlongLine(prep, pois), prep.total, Math.random, kinds);
+        if (!quest) { none = none || r.id; continue; }
+        if (r.loop && quest.stops.length >= 4 && (!best || r.km < best.km)) best = { id: r.id, km: r.km, line: r.line };
+      }
+      return { best, none };
+    });
+    expect(found.best && found.none, 'geen geschikte routes gevonden');
+    questRoute = found.best;
+    await page.goto(`${BASE}/index.html#/route/${found.none}`);
+    await page.waitForSelector('[data-action="start-walk"]');
+    expect((await page.locator('[data-action="start-quest"]').count()) === 0, 'speurtochtknop bij een route zonder vragen');
+    await page.goto(`${BASE}/index.html#/route/${questRoute.id}`);
+    await page.waitForSelector('[data-action="start-quest"]');
+    expect(/\d vragen onderweg/.test(await page.textContent('[data-action="start-quest"]')), 'aantal vragen staat niet op de knop');
+    await audit(page, 'route met speurtocht');
+    await shot(page, '20-speurtocht-knop');
+  });
+  await check('speurtocht: vragen onderweg, goed en fout antwoord, pinnen op de kaart, hervatten, gemiste vraag en score', async () => {
+    await context.setGeolocation({ latitude: questRoute.line[0][0], longitude: questRoute.line[0][1], accuracy: 8 });
+    const promised = Number((await page.textContent('[data-action="start-quest"]')).match(/(\d) vragen/)[1]);
+    await page.click('[data-action="start-quest"]');
+    await page.waitForSelector('.walk-top .big');
+    let q = await questState();
+    expect(q && q.stops.length === promised, `knop beloofde ${promised} vragen, de wandeling heeft er ${q && q.stops.length}`);
+    expect((await page.locator('.quest-pin').count()) === promised, 'niet elke vraag heeft een pin op de kaart');
+    expect(/Speurtocht: 0 van/.test(await page.textContent('.walk-top .small')), 'stand staat niet bovenin');
+    const n = q.stops.length;
+    const skip = q.stops[1];            // deze vraag loopt ze voorbij zonder GPS-meting in de buurt
+    const { out, total } = stepsAlong(questRoute.line, 0, 1e9, 25);
+    void total;
+    const far = (p, s) => Math.hypot((p[0] - s.at[0]) * KM_PER_DEG, (p[1] - s.at[1]) * KM_PER_DEG * Math.cos(p[0] * Math.PI / 180)) > 70
+      && Math.hypot((p[0] - s.lat) * KM_PER_DEG, (p[1] - s.lng) * KM_PER_DEG * Math.cos(p[0] * Math.PI / 180)) > 70;
+    let asked = 0, right = 0, reloaded = false, shotDone = false;
+    for (const p of out) {
+      if (!far(p, skip)) continue;
+      await setPos(context, page, p);
+      if (await page.locator('#modal .score').count()) break;
+      if (await page.locator('[data-action="quest-answer"]').count()) {
+        q = await questState();
+        const stop = q.stops[q.question.index];
+        expect(stop.id !== skip.id, 'de overgeslagen vraag kwam toch');
+        expect((await page.locator('#walk-card .poi-card:not(.quest-card)').count()) === 0, 'gewoon kaartje naast de vraag');
+        expect((await page.locator('[data-action="quest-answer"]').count()) === 3, 'geen drie antwoorden');
+        if (!shotDone) { await audit(page, 'vraag'); await shot(page, '21-speurtocht-vraag'); }
+        // Een vraag blijft staan terwijl de GPS doorloopt
+        await page.evaluate(() => { document.querySelector('.quest-card').dataset.keep = '1'; });
+        await context.setGeolocation({ latitude: p[0] + 0.00002, longitude: p[1], accuracy: 8 });
+        await page.waitForTimeout(250);
+        expect(await page.evaluate(() => document.querySelector('.quest-card')?.dataset.keep === '1'), 'vraag is opnieuw opgebouwd tijdens het lezen');
+        const good = asked % 2 === 0;
+        const pick = good ? stop.q.answer : (stop.q.answer + 1) % 3;
+        await page.click(`[data-action="quest-answer"][data-answer="${pick}"]`);
+        await page.waitForSelector('.quest-card .verdict');
+        const verdict = await page.textContent('.quest-card .verdict');
+        expect(good ? verdict === 'Goed!' : verdict === `Niet goed. Het was: ${stop.q.options[stop.q.answer]}`, `oordeel "${verdict}"`);
+        if (stop.q.quote) expect((await page.textContent('.quest-card .quote')) === stop.q.quote.replace('____', stop.q.options[stop.q.answer]), 'de volledige zin klopt niet');
+        if (!shotDone) { await audit(page, 'antwoord'); await shot(page, '22-speurtocht-antwoord'); shotDone = true; }
+        // Twee keer tikken op een antwoord telt één keer
+        await page.evaluate((i) => { const b = document.createElement('button'); b.dataset.action = 'quest-answer'; b.dataset.answer = String(i); document.querySelector('#walk-card').append(b); b.click(); b.remove(); }, (pick + 1) % 3);
+        expect((await questState()).stops[q.question.index].given === pick, 'tweede tik veranderde het antwoord');
+        await page.click('[data-action="quest-next"]');
+        asked++; if (good) right++;
+        expect((await page.locator('.quest-pin.good').count()) === right && (await page.locator('.quest-pin.bad').count()) === asked - right, 'pinnen kloppen niet met de antwoorden');
+        if (asked === 1 && !reloaded) {
+          // App weg en terug: de antwoorden en de rest van de speurtocht blijven
+          reloaded = true;
+          await page.waitForTimeout(300);
+          await page.goto('about:blank');
+          await page.goto(BASE + '/index.html');
+          await page.waitForSelector('[data-action="resume"]');
+          await page.click('[data-action="resume"]');
+          await page.waitForSelector('.walk-top .big');
+          const back = await questState();
+          expect(back && back.stops.length === n && back.stops.filter((x) => x.given !== null).length === 1, 'speurtocht is niet bewaard');
+          expect((await page.locator('.quest-pin').count()) === n, 'pinnen weg na hervatten');
+        }
+      }
+      while (await page.locator('#walk-card [data-action="close-card"]').count()) await page.click('[data-action="close-card"]');
+      for (const a of ['close-wake-note', 'close-flip-note']) if (await page.locator(`[data-action="${a}"]`).count()) await page.click(`[data-action="${a}"]`);
+    }
+    await page.waitForSelector('#modal .score', { timeout: 5000 });
+    expect(asked === n - 1, `${asked} vragen gehad, verwacht ${n - 1}`);
+    expect((await page.textContent('#modal .score')) === `${right} van ${n} goed`, `score "${await page.textContent('#modal .score')}"`);
+    await audit(page, 'einde speurtocht');
+    await shot(page, '23-speurtocht-einde');
+    await page.click('[data-action="quest-missed"]');
+    await page.waitForSelector('[data-action="quest-answer"]');
+    q = await questState();
+    expect(q.stops[q.question.index].id === skip.id, 'de gemiste vraag is niet de overgeslagen vraag');
+    await page.click(`[data-action="quest-answer"][data-answer="${q.stops[q.question.index].q.answer}"]`);
+    await page.click('[data-action="quest-next"]');
+    await page.waitForSelector('#modal .score');
+    expect((await page.textContent('#modal .score')) === `${right + 1} van ${n} goed`, 'score na de gemiste vraag klopt niet');
+    expect((await page.locator('[data-action="quest-missed"]').count()) === 0, 'knop voor gemiste vragen blijft staan');
+    await page.click('#modal [data-action="finish-walk"]');
+    await page.waitForSelector('[data-action="start-quest"]');
+    expect(await page.evaluate(() => !window.__wwb.getWalk() && !localStorage.getItem('wwb2:walk')), 'wandeling is niet afgesloten');
+    expect((await page.locator('.quest-pin').count()) === 0, 'pinnen blijven op de kaart na afloop');
+  });
   await check('geen fouten in de browser (hoofdroute)', async () => expect(page.errors.length === 0, page.errors[0]));
   await context.close();
 

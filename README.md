@@ -38,6 +38,10 @@ node tests-e2e/attack.cjs http://localhost:8765    # vijandige data, kapotte adr
 
 Rondjes worden in de app zelf gemaakt, op het padennetwerk in `data/network.json`. Alleen voor een start buiten West Betuwe gaat de app naar BRouter; de tests bootsen die server na.
 
+## Speurtocht
+
+Routes met genoeg punten die een feitje hebben krijgen een knop "Start speurtocht": onderweg een vraag met drie antwoorden bij elk vraagpunt, aan het eind de score. De vragen komen letterlijk uit de feitjes (`js/quest.js`).
+
 ## Data verversen
 
 Zie `build-data/README.md`.
