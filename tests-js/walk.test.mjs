@@ -131,3 +131,15 @@ test('rondje: starten naast het laatste stuk geeft geen aankomst', () => {
   assert.deepEqual([...types(r1), ...types(r2)], []);
   assert.ok(r2.progress < 100, 'ze staat aan het begin, niet aan het eind');
 });
+
+test('dorpskern met vijf cafés naast elkaar: één melding, en pas 400 m verder weer een', () => {
+  const line = [[51.88, 5.28], [51.88, 5.30]];                       // c. 1370 m naar het oosten
+  const cafe = (id, lng) => ({ id, cat: 'eten', lat: 51.88005, lng });
+  const pois = [cafe('a', 5.2820), cafe('b', 5.2823), cafe('c', 5.2826), cafe('d', 5.2829), cafe('e', 5.2832), cafe('ver', 5.2920),
+    { id: 'kerk', cat: 'kerk', lat: 51.88005, lng: 5.2824 }];
+  const walk = createWalk(line, pois);
+  const got = [];
+  for (let lng = 5.28; lng <= 5.30; lng += 0.0002) got.push(...update(walk, [51.88, lng]).events.filter((e) => e.type === 'poi').map((e) => e.poi.id));
+  assert.deepEqual(got, ['a', 'kerk', 'ver']);
+  assert.equal(update(walk, [51.88, 5.2999]).next, null, 'overgeslagen cafés staan niet meer als "volgende"');
+});

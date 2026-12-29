@@ -71,6 +71,29 @@ export function nearestOnLine(prep, p, fromM = -Infinity, toM = Infinity, prefer
   return best;
 }
 
+// Alle lijnstukken binnen het zoekvenster met hun afstand tot het punt. Voor wie zelf wil kiezen.
+export function segmentHits(prep, p, fromM = -Infinity, toM = Infinity) {
+  const [px, py] = project(prep, p);
+  const { xs, ys, cum } = prep;
+  const hits = [];
+  for (let i = 0; i < xs.length - 1; i++) {
+    if (cum[i + 1] < fromM || cum[i] > toM) continue;
+    const dx = xs[i + 1] - xs[i];
+    const dy = ys[i + 1] - ys[i];
+    const d2 = dx * dx + dy * dy;
+    let t = d2 === 0 ? 0 : ((px - xs[i]) * dx + (py - ys[i]) * dy) / d2;
+    t = Math.max(0, Math.min(1, t));
+    hits.push({ dist: Math.hypot(px - (xs[i] + t * dx), py - (ys[i] + t * dy)), along: cum[i] + t * Math.sqrt(d2), index: i, t });
+  }
+  return hits;
+}
+
+export function hitPoint(prep, hit) {
+  const a = prep.line[hit.index];
+  const b = prep.line[hit.index + 1];
+  return [a[0] + (b[0] - a[0]) * hit.t, a[1] + (b[1] - a[1]) * hit.t];
+}
+
 // Punt op een afstand (in meters) langs de lijn.
 export function pointAt(prep, along) {
   const { cum, line } = prep;
@@ -136,7 +159,8 @@ export function formatKm(m) {
 }
 
 export function formatDuration(minutes) {
-  const m = Math.max(5, Math.round(minutes / 5) * 5);
+  // Onder de 5 minuten per minuut, anders staat er "c. 5 min" terwijl ze 20 m van het einde is
+  const m = minutes < 5 ? Math.max(1, Math.round(minutes)) : Math.round(minutes / 5) * 5;
   if (m < 60) return `${m} min`;
   const h = Math.floor(m / 60);
   const rest = m % 60;

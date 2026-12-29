@@ -65,3 +65,9 @@ test('opmaak van afstand en duur', () => {
   assert.equal(formatDuration(60), '1 u');
   assert.equal(formatDuration(104), '1 u 45');
 });
+
+test('formatDuration: de laatste meters zijn geen "5 min"', () => {
+  assert.equal(formatDuration(0.3), '1 min');
+  assert.equal(formatDuration(3.4), '3 min');
+  assert.equal(formatDuration(7), '5 min');
+});

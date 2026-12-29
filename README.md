@@ -28,10 +28,14 @@ Geen bouwstap. `index.html` rechtstreeks openen werkt niet, omdat de app modules
 ## Tests
 
 ```bash
-node --test tests-js/*.test.mjs                 # rekenmodules
-cd build-data && python -m pytest tests         # dataverwerking
-node tests-e2e/smoke.cjs http://localhost:8765  # telefoonbrowser met nagebootste locatie (Playwright)
+node --test tests-js/*.test.mjs                    # rekenmodules, en elke route gesimuleerd gelopen met GPS-ruis
+cd build-data && python -m pytest tests            # dataverwerking
+node tests-e2e/smoke.cjs http://localhost:8765     # korte doorloop in een telefoonbrowser (Playwright)
+node tests-e2e/journey.cjs http://localhost:8765   # elk scherm en elke knop, ook zonder locatie en zonder internet
+node tests-e2e/walk-all.cjs http://localhost:8765  # alle 79 routes van start tot aankomst in de app (c. 4 minuten)
 ```
+
+De laatste twee gebruiken internet: `journey.cjs` vraagt echte rondjes op bij BRouter.
 
 ## Data verversen
 

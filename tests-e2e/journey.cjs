@@ -1,0 +1,457 @@
+// Doorloop als gebruiker: elk scherm, elke knop, en de foutsituaties.
+// Gebruik: node tests-e2e/journey.cjs [http://localhost:8765] [map-voor-schermafbeeldingen]
+const fs = require('fs');
+const path = require('path');
+const { chromium, devices } = require('playwright');
+
+const BASE = process.argv[2] || 'http://localhost:8765';
+const SHOTS = process.argv[3] || null;
+const routes = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'routes.json'), 'utf8')).routes;
+const tricht = routes.find((r) => r.id === 'osm-11915778');
+const proxy = process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY, bypass: 'localhost,127.0.0.1' } : undefined;
+
+const results = [];
+let browser;
+
+async function open(opts = {}) {
+  const context = await browser.newContext({
+    ...devices[opts.device || 'iPhone 13'], locale: 'nl-NL',
+    permissions: opts.noGeo ? [] : ['geolocation'],
+    geolocation: opts.noGeo ? undefined : { latitude: tricht.line[0][0], longitude: tricht.line[0][1], accuracy: 8 },
+  });
+  if (opts.init) await context.addInitScript(opts.init);
+  const page = await context.newPage();
+  page.errors = [];
+  page.on('pageerror', (e) => page.errors.push(e.message));
+  return { context, page };
+}
+
+async function check(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    console.log('ok   ' + name);
+  } catch (err) {
+    results.push({ name, ok: false, why: String(err.message).split('\n')[0] });
+    console.log('FOUT ' + name + ': ' + String(err.message).split('\n')[0]);
+  }
+}
+const expect = (cond, msg) => { if (!cond) throw new Error(msg); };
+const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `j-${name}.png`) }); };
+
+// Niets mag buiten het scherm vallen, en elke knop moet groot genoeg zijn om te raken
+async function audit(page, view) {
+  const report = await page.evaluate(() => {
+    const out = { overflow: document.scrollingElement.scrollWidth - window.innerWidth, small: [] };
+    for (const el of document.querySelectorAll('button, a.btn, a.card, select, .tabs a, [data-action]')) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height || getComputedStyle(el).visibility === 'hidden') continue;
+      if (r.height < 44 || r.width < 44) out.small.push(`${(el.textContent || el.id).trim().slice(0, 30)} ${Math.round(r.width)}x${Math.round(r.height)}`);
+      if (r.right > window.innerWidth + 1 || r.left < -1) out.small.push(`buiten beeld: ${(el.textContent || '').trim().slice(0, 30)}`);
+    }
+    return out;
+  });
+  expect(report.overflow <= 1, `${view}: inhoud is ${report.overflow} px breder dan het scherm`);
+  expect(report.small.length === 0, `${view}: te klein of buiten beeld: ${report.small.slice(0, 4).join(' | ')}`);
+}
+
+(async () => {
+  browser = await chromium.launch({ proxy });
+
+  // ---------- Eerste keer openen ----------
+  let { context, page } = await open();
+  await check('eerste keer: routelijst laadt met 79 routes', async () => {
+    await page.goto(BASE + '/index.html');
+    await page.waitForSelector('.card');
+    expect(/^79 routes/.test(await page.textContent('.count')), await page.textContent('.count'));
+    await audit(page, 'routes');
+    await shot(page, '01-start');
+  });
+  await check('melding "zet op beginscherm": uitleg openen en sluiten', async () => {
+    await page.click('[data-action="install-help"]');
+    await page.waitForSelector('#modal .box');
+    expect((await page.textContent('#modal')).includes('Zet op beginscherm'), 'uitleg ontbreekt');
+    await audit(page, 'uitleg');
+    await shot(page, '02-installeren');
+    await page.click('[data-action="close-modal"]');
+    await page.click('[data-action="install-hide"]');
+    expect((await page.locator('[data-action="install-help"]').count()) === 0, 'melding blijft staan');
+    await page.reload();
+    await page.waitForSelector('.card');
+    expect((await page.locator('[data-action="install-help"]').count()) === 0, 'melding komt terug na herladen');
+  });
+  await check('plaats kiezen sorteert op afstand', async () => {
+    await page.selectOption('#place', 'Haaften');
+    const first = await page.textContent('.card h3');
+    expect(/Haaften|Tuil|Hellouw/.test(first), `eerste route bij Haaften is "${first}"`);
+    await page.reload();
+    await page.waitForSelector('.card');
+    expect((await page.inputValue('#place')) === 'Haaften', 'keuze is niet onthouden');
+  });
+  await check('"Bij mij" gebruikt de eigen locatie', async () => {
+    await page.selectOption('#place', 'Bij mij');
+    await page.waitForFunction(() => /Tricht/.test(document.querySelector('.card h3')?.textContent || ''), null, { timeout: 8000 });
+    expect((await page.textContent('.card .where')).includes('bij jou vandaan'), 'tekst "bij jou vandaan" ontbreekt');
+  });
+  await check('lengteknoppen filteren en gaan weer uit', async () => {
+    for (const [key, test] of [['kort', (k) => k < 5], ['middel', (k) => k >= 5 && k < 10], ['lang', (k) => k >= 10]]) {
+      await page.click(`[data-length="${key}"]`);
+      const n = routes.filter((r) => test(r.km)).length;
+      expect((await page.textContent('.count')).startsWith(`${n} routes`), `${key}: ${await page.textContent('.count')}, verwacht ${n}`);
+    }
+    await page.click('[data-length="lang"]');
+    expect((await page.textContent('.count')).startsWith('79 routes'), 'filter gaat niet uit');
+  });
+  await check('alle 79 routes zijn in de lijst te bereiken', async () => {
+    const shown = await page.locator('.card').count();
+    expect(shown === 79, `lijst toont ${shown} van 79 routes`);
+  });
+
+  // ---------- Routedetail ----------
+  await check('route openen vanuit de lijst en terug', async () => {
+    await page.selectOption('#place', 'Tricht');
+    await page.click('.card >> nth=0');
+    await page.waitForSelector('[data-action="start-walk"]');
+    expect((await page.textContent('#content h2')) === 'Rondje Tricht', await page.textContent('#content h2'));
+    await page.waitForTimeout(1500);
+    await audit(page, 'route');
+    await shot(page, '03-route');
+    await page.click('[data-action="back"]');
+    await page.waitForSelector('#place');
+    await page.click('.card >> nth=0');
+    await page.waitForSelector('[data-action="start-walk"]');
+  });
+  await check('punt onderweg openen toont naam en sluitknop', async () => {
+    const name = (await page.textContent('.poi-row >> nth=0 >> .name')).trim();
+    await page.click('.poi-row >> nth=0');
+    await page.waitForSelector('#modal .box');
+    expect((await page.textContent('#modal h2')).includes(name.split('\n')[0].trim().slice(0, 10)), 'naam klopt niet');
+    await audit(page, 'punt');
+    await page.click('[data-action="close-modal"]');
+    expect(await page.isHidden('#modal'), 'venster blijft open');
+  });
+  await check('"Andere kant op lopen" keert de volgorde om', async () => {
+    const before = await page.locator('.poi-row .name').allTextContents();
+    await page.click('[data-action="reverse"]');
+    await page.waitForTimeout(300);
+    const after = await page.locator('.poi-row .name').allTextContents();
+    expect(before.length === after.length && before[0] !== after[0], 'volgorde is niet veranderd');
+    await page.click('[data-action="reverse"]');
+  });
+  await check('"Breng mij naar de start" wijst naar het startpunt', async () => {
+    const href = await page.getAttribute('a.btn[href*="maps"]', 'href');
+    expect(href.includes(String(tricht.line[0][0])) && href.includes('maps.apple.com'), href);
+  });
+  await check('bewaren, terugvinden onder Bewaard, verwijderen met bevestiging', async () => {
+    await page.click('[data-action="save"]');
+    await page.waitForSelector('[data-action="unsave"]');
+    await page.click('[data-action="back"]');
+    await page.click('#tabs [data-tab="bewaard"]');
+    await page.waitForSelector('.card');
+    await audit(page, 'bewaard');
+    await shot(page, '04-bewaard');
+    await page.click('[data-action="remove"]');
+    await page.click('#modal [data-action="close-modal"]');
+    expect((await page.locator('.card').count()) === 1, 'route is weg na "Nee"');
+    await page.click('[data-action="remove"]');
+    await page.click('#modal [data-action="remove-yes"]');
+    await page.waitForSelector('.empty');
+  });
+
+  // ---------- Kaart ----------
+  await check('kaart-tab: routes zichtbaar, tik op een lijn opent de route, terug komt op de kaart', async () => {
+    await page.click('#tabs [data-tab="kaart"]');
+    await page.waitForTimeout(2500);
+    await audit(page, 'kaart');
+    await shot(page, '05-kaart');
+    const lines = await page.locator('#map path.leaflet-interactive').count();
+    expect(lines >= 79, `${lines} tikbare lijnen`);
+    // Zoek een punt op een routelijn dat vrij ligt (niet onder een knop of de hint)
+    const tap = await page.evaluate(() => {
+      for (const el of document.querySelectorAll('#map path.leaflet-interactive')) {
+        const len = el.getTotalLength();
+        const m = el.getScreenCTM();
+        for (let f = 0.1; f < 1; f += 0.1) {
+          const pt = el.getPointAtLength(len * f).matrixTransform(m);
+          if (pt.x < 10 || pt.x > innerWidth - 10 || pt.y < 80 || pt.y > innerHeight - 100) continue;
+          if (document.elementFromPoint(pt.x, pt.y) === el) return [pt.x, pt.y];
+        }
+      }
+      return null;
+    });
+    expect(tap, 'geen vrij punt op een routelijn gevonden');
+    await page.touchscreen.tap(tap[0], tap[1]);
+    await page.waitForSelector('[data-action="start-walk"]', { timeout: 5000 });
+    await page.click('[data-action="back"]');
+    await page.waitForSelector('[data-action="locate"]');
+  });
+  await check('kaart-tab: inzoomen toont punten, tik opent het punt', async () => {
+    await page.evaluate(() => window.L && document.querySelector('.leaflet-control-zoom-in'));
+    for (let i = 0; i < 6; i++) { await page.click('.leaflet-control-zoom-in'); await page.waitForTimeout(350); }
+    await page.click('[data-action="locate"]');
+    await page.waitForTimeout(1500);
+    for (let i = 0; i < 3; i++) { await page.click('.leaflet-control-zoom-in'); await page.waitForTimeout(350); }
+    const markers = await page.locator('.marker-poi').count();
+    expect(markers > 0, 'geen punten zichtbaar na inzoomen');
+    expect(await page.isHidden('#map-hint'), 'hint blijft staan na inzoomen');
+    await shot(page, '06-kaart-ingezoomd');
+    const spot = await page.evaluate(() => {
+      for (const el of document.querySelectorAll('.marker-hit')) {
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue;
+        if (el.contains(document.elementFromPoint(x, y))) return [x, y];
+      }
+      return null;
+    });
+    expect(spot, 'geen vrij liggend punt op de kaart');
+    await page.touchscreen.tap(spot[0], spot[1]);
+    await page.waitForSelector('#modal .box', { timeout: 5000 });
+    await page.click('[data-action="close-modal"]');
+  });
+  await check('kaart-tab: luchtfoto aan en uit', async () => {
+    await page.click('[data-action="toggle-base"]');
+    expect((await page.textContent('[data-action="toggle-base"]')) === 'Kaart', 'knop wisselt niet');
+    await page.waitForTimeout(1500);
+    await shot(page, '07-luchtfoto');
+    await page.click('[data-action="toggle-base"]');
+    expect((await page.textContent('[data-action="toggle-base"]')) === 'Luchtfoto', 'knop wisselt niet terug');
+  });
+
+  // ---------- Wandelen ----------
+  const setPos = async (ctx, pg, p) => {
+    await ctx.setGeolocation({ latitude: p[0], longitude: p[1], accuracy: 8 });
+    await pg.waitForFunction(([la, ln]) => {
+      const me = window.__wwb.state.me;
+      return me && Math.abs(me[0] - la) < 1e-7 && Math.abs(me[1] - ln) < 1e-7;
+    }, p, { timeout: 5000 });
+  };
+  await check('wandelen: tabs weg, knoppen groot, kaart verschuiven en "Waar ben ik"', async () => {
+    await page.goto(`${BASE}/index.html#/route/${tricht.id}`);
+    await page.waitForSelector('[data-action="start-walk"]');
+    await page.click('[data-action="start-walk"]');
+    await page.waitForSelector('.walk-top .big');
+    expect(await page.isHidden('#tabs'), 'tabs zichtbaar tijdens wandelen');
+    await setPos(context, page, tricht.line[3]);
+    while (await page.locator('#walk-card .poi-card').count()) await page.click('[data-action="close-card"]');
+    if (await page.locator('[data-action="close-wake-note"]').count()) await page.click('[data-action="close-wake-note"]');
+    await audit(page, 'wandelen');
+    // vingerveeg over de kaart, zoals op een telefoon
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    await touch('touchStart', 200, 400);
+    for (let i = 1; i <= 6; i++) await touch('touchMove', 200 - i * 20, 400 - i * 20);
+    await touch('touchEnd');
+    await page.waitForTimeout(300);
+    const follow1 = await page.evaluate(() => window.__wwb.getWalk().follow);
+    await page.click('[data-action="recenter"]');
+    const follow2 = await page.evaluate(() => window.__wwb.getWalk().follow);
+    expect(follow1 === false && follow2 === true, `volgen na slepen ${follow1}, na knop ${follow2}`);
+    await shot(page, '08-wandelen');
+  });
+  await check('wandelen: een kaartje blijft staan terwijl de GPS doorloopt', async () => {
+    const before = await page.evaluate(() => { const w = window.__wwb.getWalk(); w.cards.push(w.state.pois.find((x) => x.poi.cat !== 'monument').poi); return true; });
+    void before;
+    await setPos(context, page, tricht.line[4]);
+    await page.evaluate(() => { document.querySelector('#walk-card .poi-card').dataset.keep = '1'; });
+    await setPos(context, page, tricht.line[5]);
+    await setPos(context, page, tricht.line[6]);
+    expect(await page.evaluate(() => document.querySelector('#walk-card .poi-card')?.dataset.keep === '1'), 'kaartje is opnieuw opgebouwd');
+    while (await page.locator('#walk-card .poi-card').count()) await page.click('[data-action="close-card"]');
+  });
+  await check('wandelen: terugknop van de telefoon houdt de wandeling vast', async () => {
+    await page.goBack();
+    await page.waitForTimeout(400);
+    expect((await page.evaluate(() => document.body.dataset.view)) === 'wandel', 'wandelscherm is weg na terugknop');
+  });
+  await check('wandelen: "Stop" vraagt bevestiging, "Nee" gaat verder', async () => {
+    await page.click('[data-action="stop-walk"]');
+    await page.waitForSelector('#modal .box');
+    await audit(page, 'stoppen');
+    await shot(page, '09-stoppen');
+    await page.click('#modal [data-action="close-modal"]');
+    expect(await page.evaluate(() => Boolean(window.__wwb.getWalk())), 'wandeling is gestopt na "Nee"');
+  });
+  await check('wandelen: app sluiten, heropenen, "Wandeling stoppen" in de melding', async () => {
+    await page.waitForTimeout(300);
+    await page.goto(BASE + '/index.html');
+    await page.waitForSelector('[data-action="resume"]');
+    await audit(page, 'hervatten');
+    await shot(page, '10-hervatten');
+    await page.click('[data-action="discard-walk"]');
+    expect((await page.locator('[data-action="resume"]').count()) === 0, 'melding blijft staan');
+  });
+  await check('geen fouten in de browser (hoofdroute)', async () => expect(page.errors.length === 0, page.errors[0]));
+  await context.close();
+
+  // ---------- Geen toestemming voor locatie ----------
+  ({ context, page } = await open({ noGeo: true }));
+  await check('zonder locatie: "Bij mij" legt uit en valt terug op Geldermalsen', async () => {
+    await page.goto(BASE + '/index.html');
+    await page.waitForSelector('.card');
+    await page.selectOption('#place', 'Bij mij');
+    await page.waitForSelector('#modal .box', { timeout: 25000 });
+    expect((await page.textContent('#modal')).includes('Geldermalsen'), 'uitleg ontbreekt');
+    await shot(page, '11-geen-locatie');
+    await page.click('[data-action="close-modal"]');
+    expect((await page.inputValue('#place')) === 'Geldermalsen', await page.inputValue('#place'));
+  });
+  await check('zonder locatie: wandelmodus zegt wat er aan de hand is', async () => {
+    await page.goto(`${BASE}/index.html#/route/${tricht.id}`);
+    await page.waitForSelector('[data-action="start-walk"]');
+    await page.click('[data-action="start-walk"]');
+    await page.waitForFunction(() => /locatie/i.test(document.querySelector('.walk-note')?.textContent || ''), null, { timeout: 35000 });
+    await page.waitForTimeout(1200);   // zoomanimatie van de kaart laten uitlopen
+    const drawn = await page.evaluate(() => {
+      const m = document.querySelector('#map').getBoundingClientRect();
+      const svg = document.querySelector('#map svg').getBoundingClientRect();
+      return !window.__wwb.getMap()._animatingZoom && svg.left <= m.left && svg.top <= m.top && svg.right >= m.right && svg.bottom >= m.bottom;
+    });
+    expect(drawn, 'de routelijn is maar op een deel van de kaart getekend');
+    expect((await page.textContent('.walk-next')).includes('Volgende:'), `onderin staat "${await page.textContent('.walk-next')}"`);
+    await shot(page, '12-wandelen-geen-locatie');
+    expect((await page.textContent('.walk-top .big')).startsWith('Nog 4,6 km'), await page.textContent('.walk-top .big'));
+    await page.click('[data-action="stop-walk"]');
+    await page.click('#modal [data-action="finish-walk"]');
+  });
+  await context.close();
+
+  // ---------- Zelf een rondje maken ----------
+  ({ context, page } = await open());
+  await check('rondje maken vanaf een plaats: voorstellen, kiezen, bekijken, bewaren', async () => {
+    await page.goto(BASE + '/index.html');
+    await page.waitForSelector('.card');
+    await page.click('[data-action="make"]');
+    await page.waitForSelector('#make-from');
+    await audit(page, 'maak');
+    await page.selectOption('#make-from', 'Geldermalsen');
+    await page.click('[data-km="3"]');
+    expect((await page.inputValue('#make-from')) === 'Geldermalsen', 'plaats verspringt bij kiezen van de afstand');
+    await page.click('[data-action="make-go"]');
+    await page.waitForSelector('[data-action="open-proposal"]', { timeout: 100000 });
+    await page.waitForTimeout(2000);
+    await audit(page, 'voorstellen');
+    await shot(page, '13-voorstellen');
+    const n = await page.locator('[data-action="pick-proposal"]').count();
+    expect(n >= 1, 'geen voorstellen');
+    const kms = await page.evaluate(() => window.__wwb.state.proposals.map((p) => p.km));
+    expect(kms.every((k) => k >= 2.4 && k <= 3.6), `lengtes ${kms.join(', ')} bij doel 3 km`);
+    if (n > 1) {
+      await page.click('[data-action="pick-proposal"] >> nth=1');
+      expect((await page.textContent('[data-action="open-proposal"]')).includes('Voorstel 2'), 'keuze werkt niet');
+    }
+    await page.click('[data-action="open-proposal"]');
+    await page.waitForSelector('[data-action="start-walk"]');
+    await page.waitForTimeout(1500);
+    await shot(page, '14-voorstel');
+    await page.click('[data-action="save"]');
+    await page.waitForSelector('#modal .box');
+    await page.click('[data-action="close-modal"]');
+  });
+  await check('gemaakt rondje lopen tot het einde', async () => {
+    const line = await page.evaluate(() => window.__wwb.state.currentRoute.line);
+    await page.click('[data-action="start-walk"]');
+    await page.waitForSelector('.walk-top .big');
+    let finished = false;
+    for (let i = 0; i < line.length; i += 1) {
+      await setPos(context, page, line[i]);
+      while (await page.locator('#walk-card .poi-card').count()) await page.click('[data-action="close-card"]');
+      if (await page.locator('#modal [data-action="finish-walk"]').count()) { finished = true; break; }
+    }
+    expect(finished, `geen aankomst, stand: ${await page.textContent('.walk-top .big')}`);
+    await shot(page, '15-aankomst');
+    await page.click('#modal [data-action="finish-walk"]');
+  });
+  await check('bewaard rondje staat onder Bewaard en opent', async () => {
+    await page.goto(BASE + '/index.html#/bewaard');
+    await page.waitForSelector('.card');
+    expect(/^Rondje \d/.test(await page.textContent('.card h3')), await page.textContent('.card h3'));
+    await page.click('.card');
+    await page.waitForSelector('[data-action="start-walk"]');
+  });
+  await check('rondje maken "Vanaf hier"', async () => {
+    await page.goto('about:blank');
+    await page.goto(BASE + '/index.html#/maak');
+    await page.waitForSelector('#make-from');
+    await context.setGeolocation({ latitude: tricht.line[0][0], longitude: tricht.line[0][1], accuracy: 8 });
+    await page.selectOption('#make-from', 'Vanaf hier');
+    await page.click('[data-km="5"]');
+    const t0 = Date.now();
+    await page.click('[data-action="make-go"]');
+    await page.waitForSelector('[data-action="open-proposal"], #make-status .notice', { timeout: 100000 });
+    expect((Date.now() - t0) < 75000, `duurde ${Math.round((Date.now() - t0) / 1000)} s`);
+    expect(await page.locator('[data-action="open-proposal"]').count(), `geen voorstellen: ${await page.textContent('#make-status').catch(() => '')}`);
+    const start = await page.evaluate(() => window.__wwb.state.proposals[0].line[0]);
+    expect(Math.abs(start[0] - tricht.line[0][0]) < 0.002 && Math.abs(start[1] - tricht.line[0][1]) < 0.003, `start ${start}`);
+  });
+  await check('rondje maken zonder internet: duidelijke melding', async () => {
+    await page.goto('about:blank');
+    await page.goto(BASE + '/index.html#/maak');
+    await page.waitForSelector('#make-from');
+    await page.evaluate(() => navigator.serviceWorker.ready);
+    await context.setOffline(true);
+    await page.selectOption('#make-from', 'Beesd');
+    await page.click('[data-action="make-go"]');
+    await page.waitForSelector('#make-status .notice', { timeout: 40000 });
+    expect((await page.textContent('#make-status')).includes('geen internet'), await page.textContent('#make-status'));
+    const gap = await page.evaluate(() => document.querySelector('.topbar .back').getBoundingClientRect().top - document.querySelector('#offline').getBoundingClientRect().bottom);
+    expect(gap >= 0, `balk "geen internet" dekt de terugknop ${Math.round(-gap)} px af`);
+    await shot(page, '16-maak-offline');
+    await context.setOffline(false);
+  });
+  await check('rondje maken terwijl de rekenserver weigert: duidelijke melding', async () => {
+    await context.route(/brouter\.de/, (r) => r.fulfill({ status: 429, body: 'Please, retry later!' }));
+    await page.goto('about:blank');
+    await page.goto(BASE + '/index.html#/maak');
+    await page.waitForSelector('#make-from');
+    await page.selectOption('#make-from', 'Beesd');
+    await page.click('[data-action="make-go"]');
+    await page.waitForSelector('#make-status .notice', { timeout: 40000 });
+    expect((await page.textContent('#make-status')).includes('rekenserver'), await page.textContent('#make-status'));
+    await shot(page, '17-maak-server');
+    await context.unroute(/brouter\.de/);
+  });
+  await check('geen fouten in de browser (rondje maken)', async () => expect(page.errors.length === 0, page.errors[0]));
+  await context.close();
+
+  // ---------- Routes uit de oude app ----------
+  ({ context, page } = await open({ init: `if (!localStorage.getItem('seeded')) { localStorage.setItem('seeded', '1'); localStorage.setItem('wandelen-westbetuwe-routes', JSON.stringify([{ id: 'x1', name: 'Mijn oude rondje', path: [[51.88,5.28],[51.88,5.29],[51.89,5.29],[51.88,5.28]] }])); }` }));
+  await check('route uit de oude app staat onder Bewaard', async () => {
+    await page.goto(BASE + '/index.html#/bewaard');
+    await page.waitForSelector('.card');
+    expect((await page.textContent('.card h3')) === 'Mijn oude rondje', await page.textContent('.card h3'));
+    await page.click('.card');
+    await page.waitForSelector('[data-action="start-walk"]');
+  });
+  await context.close();
+
+  // ---------- Klein scherm en grote letters ----------
+  ({ context, page } = await open({ device: 'iPhone SE' }));
+  await check('klein scherm (iPhone SE): niets valt buiten beeld', async () => {
+    await page.goto(BASE + '/index.html');
+    await page.waitForSelector('.card');
+    await audit(page, 'routes klein');
+    await shot(page, '18-klein-routes');
+    await page.goto(`${BASE}/index.html#/route/${tricht.id}`);
+    await page.waitForSelector('[data-action="start-walk"]');
+    await audit(page, 'route klein');
+    await page.click('[data-action="start-walk"]');
+    await page.waitForSelector('.walk-top .big');
+    await setPos(context, page, tricht.line[3]);
+    await page.waitForTimeout(500);
+    await shot(page, '19-klein-wandelen');
+    await audit(page, 'wandelen klein');
+    const mapVisible = await page.evaluate(() => {
+      const top = document.querySelector('.walk-top').getBoundingClientRect().bottom;
+      const bottom = (document.querySelector('.poi-card') || document.querySelector('.walk-bottom')).getBoundingClientRect().top;
+      return bottom - top;
+    });
+    expect(mapVisible > 120, `maar ${Math.round(mapVisible)} px kaart zichtbaar`);
+  });
+  await context.close();
+
+  await browser.close();
+  const bad = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - bad.length} van ${results.length} controles geslaagd`);
+  process.exit(bad.length ? 1 : 0);
+})().catch((err) => { console.error(err); process.exit(2); });

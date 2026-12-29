@@ -1,7 +1,7 @@
 // Wandelen in West Betuwe: schermen, kaart en wandelmodus.
 
 import { formatDuration, formatKm, haversine, minutesFor, pointAt, poisAlongLine, prepareLine, SILENT } from './geo.js';
-import { createWalk, muteOffRoute, snapshot, update as updateWalk } from './walk.js';
+import { createWalk, muteOffRoute, nextPoi, snapshot, update as updateWalk } from './walk.js';
 import { generateLoops } from './generator.js';
 import * as store from './store.js';
 
@@ -113,9 +113,14 @@ function initMap() {
   overviewLayer = L.layerGroup();
   routeLayer = L.layerGroup().addTo(map);
   poiLayer = L.layerGroup().addTo(map);
-  map.on('dragstart', () => {
-    if (walk) walk.follow = false;
-  });
+  // Verschuift ze de kaart zelf, dan springt hij niet meer terug naar haar positie tot ze op "Waar ben ik" tikt.
+  // De vingerbeweging zelf telt ook: vlak na een nieuwe meting meldt Leaflet het slepen niet altijd.
+  const stopFollowing = () => { if (walk) walk.follow = false; };
+  map.on('dragstart', stopFollowing);
+  map.getContainer().addEventListener('touchmove', stopFollowing, { passive: true });
+  // De kaart is per scherm anders van maat. Zonder dit tekent Leaflet alleen het oude formaat
+  // en blijft de rest grijs tot de kaart beweegt.
+  if (window.ResizeObserver) new ResizeObserver(() => map.invalidateSize({ pan: false })).observe(map.getContainer());
   map.on('moveend', () => {
     if (document.body.dataset.view === 'kaart') drawMapPois();
   });
@@ -333,7 +338,7 @@ function renderRoutes() {
       ${chip('kort', 'Kort', 'tot 5 km')}${chip('middel', 'Middel', '5 tot 10 km')}${chip('lang', 'Lang', 'vanaf 10 km')}
     </div>
     <p class="count">${list.length} routes, dichtstbijzijnde eerst</p>
-    ${list.slice(0, 40).map(({ r, d }) => card(r, ` · ${formatKm(d)} ${whereLabel}`)).join('') || '<p class="empty">Geen routes met deze lengte.</p>'}
+    ${list.map(({ r, d }) => card(r, ` · ${formatKm(d)} ${whereLabel}`)).join('') || '<p class="empty">Geen routes met deze lengte.</p>'}
     <button class="btn" data-action="make">Maak zelf een rondje</button>
     <p class="source">Routes: ${esc(state.attribution)}</p>`;
 }
@@ -649,7 +654,7 @@ function onWalkPosition(pos, accuracy) {
     map.panTo(pos, { animate: true, duration: 0.5 });
   }
   for (const ev of result.events) {
-    if (ev.type === 'poi') { walk.cards.push(ev.poi); beep('poi'); }
+    if (ev.type === 'poi') { walk.cards.push(ev.poi); walk.fired = (walk.fired || 0) + 1; beep('poi'); }
     if (ev.type === 'off') beep('off');
     if (ev.type === 'finish') {
       beep('finish');
@@ -670,11 +675,11 @@ function paintWalk() {
   const r = walk.last;
   const total = walk.state.prep.total;
   const remaining = r ? r.remaining : total - walk.state.progress;
-  const next = r ? r.next : null;
+  const next = r ? r.next : nextPoi(walk.state);   // zonder meting: het eerste punt vanaf waar ze gebleven was
   let note = '';
   if (walk.geoError) note = `<div class="walk-note">${locationHelp(walk.geoError)}</div>`;
   else if (!walk.gotFix) note = '<div class="walk-note">Je locatie zoeken… Houd de telefoon even stil buiten.</div>';
-  else if (walk.noWakeLock && !walk.wakeNoteClosed) {
+  else if (walk.noWakeLock && !walk.wakeNoteClosed && !walk.cards.length) {
     note = `<div class="walk-note">Het scherm kan vanzelf uitgaan. Zet in Instellingen bij Scherm en helderheid “Automatisch slot” op Nooit tijdens het wandelen.
       <button class="btn plain" data-action="close-wake-note" style="margin-top:8px">Begrepen</button></div>`;
   }
@@ -867,7 +872,10 @@ function wire() {
     const off = !navigator.onLine;
     $('#offline').hidden = !off;
     document.body.classList.toggle('is-offline', off);
+    // De balk is op een smal scherm twee regels hoog: de rest schuift precies zoveel op
+    document.body.style.setProperty('--off-h', `${off ? $('#offline').offsetHeight : 0}px`);
   };
+  window.addEventListener('resize', net);
   window.addEventListener('online', net);
   window.addEventListener('offline', net);
   net();
@@ -900,4 +908,4 @@ async function init() {
 init();
 
 // Voor tests: laat de staat zien zonder de app te veranderen
-window.__wwb = { state, getWalk: () => walk };
+window.__wwb = { state, getWalk: () => walk, getMap: () => map };
