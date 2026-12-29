@@ -214,3 +214,6 @@ Thumbs.db
 ehthumbs.db
 Desktop.ini
 $RECYCLE.BIN/
+
+# Ruwe brondata voor build-data (opnieuw op te halen)
+build-data/cache/
