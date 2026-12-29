@@ -34,26 +34,30 @@ async function trimTiles() {
   for (const key of keys.slice(0, Math.max(0, keys.length - MAX_TILES))) await cache.delete(key);
 }
 
-async function tile(request) {
+async function tile(event) {
+  const { request } = event;
   const cache = await caches.open(TILES);
   const hit = await cache.match(request);
   if (hit) return hit;
   const res = await fetch(request);
   if (res.ok) {
-    cache.put(request, res.clone());
-    if (Math.random() < 0.02) trimTiles();
+    const copy = res.clone();
+    event.waitUntil(cache.put(request, copy).then(() => (Math.random() < 0.02 ? trimTiles() : null)));
   }
   return res;
 }
 
 // Eigen bestanden: eerst van het toestel, op de achtergrond verversen voor de volgende keer.
-async function shell(request) {
+async function shell(event) {
+  const { request } = event;
   const cache = await caches.open(SHELL);
   const hit = await cache.match(request, { ignoreSearch: true });
-  const fresh = fetch(request).then((res) => {
-    if (res.ok) cache.put(request, res.clone());
+  const fresh = fetch(request).then(async (res) => {
+    if (res.ok) await cache.put(request, res.clone());
     return res;
   }).catch(() => null);
+  // Houd de worker in leven tot de nieuwe versie is opgeslagen
+  event.waitUntil(fresh);
   return hit || (await fresh) || new Response('Geen verbinding', { status: 503 });
 }
 
@@ -62,8 +66,8 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.hostname === 'service.pdok.nl') {
-    event.respondWith(tile(request));
+    event.respondWith(tile(event));
   } else if (url.origin === self.location.origin) {
-    event.respondWith(shell(request));
+    event.respondWith(shell(event));
   }
 });

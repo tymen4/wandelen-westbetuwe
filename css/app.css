@@ -207,6 +207,7 @@ select {
 .marker { display: flex; align-items: center; justify-content: center; border-radius: 50%; }
 .marker-poi { width: 34px; height: 34px; font-size: 19px; background: #fff; border: 2px solid var(--green); box-shadow: 0 1px 4px rgba(0,0,0,.4); }
 .marker-poi.small { width: 22px; height: 22px; font-size: 12px; border-width: 1px; opacity: .9; }
+.marker-hit { display: flex; align-items: center; justify-content: center; }
 .marker-poi.focus { border-color: var(--route); border-width: 4px; }
 .marker-start { width: 34px; height: 34px; font-weight: 700; color: #fff; background: #1b7f3b; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
 .marker-end { width: 30px; height: 30px; color: #fff; background: #1b1b1b; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
@@ -236,3 +237,6 @@ body.is-offline .content { padding-top: calc(var(--top-h) + var(--safe-t) + 48px
 
 body[data-view="wandel"] .leaflet-control-zoom { display: none; }
 body[data-view="wandel"] .leaflet-bottom { bottom: 190px; }
+
+/* In wandelmodus staat de resterende afstand bovenin: de balk "geen internet" mag die niet afdekken */
+body[data-view="wandel"] .offline { display: none; }

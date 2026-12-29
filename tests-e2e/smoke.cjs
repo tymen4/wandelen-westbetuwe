@@ -145,15 +145,25 @@ function walkPoints(line, step = 40) {
   // 9. Zonder internet
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.waitForTimeout(1500);
+  // Kaarttegels die bekeken zijn moeten op het toestel staan (met de service worker actief opnieuw bekijken)
+  await page.goto(`${BASE}/index.html#/route/${ROUTE_ID}`);
+  await page.waitForSelector('.poi-row');
+  await page.waitForFunction(async () => {
+    const cache = await caches.open('wwb-tiles-v1');
+    return (await cache.keys()).length > 0;
+  }, null, { timeout: 20000 });
+  step('bekeken kaarttegels worden bewaard');
+
   await context.setOffline(true);
   await page.goto(BASE + '/index.html#/routes');
   await page.waitForSelector('.card');
   assert.equal(await page.isVisible('#offline'), true);
   await page.goto(`${BASE}/index.html#/route/${ROUTE_ID}`);
   await page.waitForSelector('.poi-row');
+  await page.waitForFunction(() => document.querySelectorAll('.leaflet-tile-loaded').length > 0, null, { timeout: 15000 });
   await shot('7-offline');
   await context.setOffline(false);
-  step('routes en punten werken zonder internet');
+  step('routes, punten en bekeken kaart werken zonder internet');
 
   assert.deepEqual(errors, [], 'geen fouten in de browser');
   step('geen fouten in de browser');

@@ -35,11 +35,15 @@ function project(prep, p) {
 }
 
 // Dichtstbijzijnde punt op de lijn. Met fromM en toM zoekt hij alleen op dat stuk van de route.
+// Met preferFrom kiest hij, als meerdere stukken ongeveer even dichtbij zijn (een pad dat heen en terug
+// gelopen wordt, of begin en eind van een rondje), het eerste stuk vanaf die afstand langs de lijn.
 // Geeft { dist, along, index, point } of null als het stuk leeg is.
-export function nearestOnLine(prep, p, fromM = -Infinity, toM = Infinity) {
+const TIE_M = 10;
+export function nearestOnLine(prep, p, fromM = -Infinity, toM = Infinity, preferFrom = null) {
   const [px, py] = project(prep, p);
   const { xs, ys, cum } = prep;
   let best = null;
+  const hits = [];
   for (let i = 0; i < xs.length - 1; i++) {
     if (cum[i + 1] < fromM || cum[i] > toM) continue;
     const dx = xs[i + 1] - xs[i];
@@ -48,11 +52,19 @@ export function nearestOnLine(prep, p, fromM = -Infinity, toM = Infinity) {
     let t = d2 === 0 ? 0 : ((px - xs[i]) * dx + (py - ys[i]) * dy) / d2;
     t = Math.max(0, Math.min(1, t));
     const dist = Math.hypot(px - (xs[i] + t * dx), py - (ys[i] + t * dy));
-    if (!best || dist < best.dist) {
-      best = { dist, along: cum[i] + t * Math.sqrt(d2), index: i, t };
-    }
+    const hit = { dist, along: cum[i] + t * Math.sqrt(d2), index: i, t };
+    if (preferFrom !== null) hits.push(hit);
+    if (!best || dist < best.dist) best = hit;
   }
   if (!best) return null;
+  if (preferFrom !== null) {
+    let forward = null;
+    for (const hit of hits) {
+      if (hit.dist > best.dist + TIE_M || hit.along < preferFrom) continue;
+      if (!forward || hit.along < forward.along) forward = hit;
+    }
+    if (forward) best = forward;
+  }
   const a = prep.line[best.index];
   const b = prep.line[best.index + 1];
   best.point = [a[0] + (b[0] - a[0]) * best.t, a[1] + (b[1] - a[1]) * best.t];

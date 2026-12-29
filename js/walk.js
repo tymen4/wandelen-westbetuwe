@@ -2,6 +2,9 @@
 
 import { haversine, nearestOnLine, prepareLine, poisAlongLine, SILENT } from './geo.js';
 
+const PASS_M = 30;                  // zo dicht bij het punt van passeren telt als "erlangs"
+const SLACK_M = 20;                 // GPS mag dit stuk terugspringen zonder dat de voortgang verspringt
+
 export const OFF_ROUTE_M = 40;      // verder dan dit van de lijn is "van de route af"
 export const BACK_ON_ROUTE_M = 30;
 export const POI_ALERT_M = 40;
@@ -23,6 +26,8 @@ export function createWalk(line, pois, saved = {}) {
     off: false,
     muted: false,
     finished: false,
+    // Aankomst telt alleen als ze de route ook gelopen heeft, niet als ze naast het laatste stuk begint
+    seenEarly: Boolean(saved.seenEarly),
     started: saved.started || Date.now(),
   };
 }
@@ -34,9 +39,10 @@ export function update(walk, pos, accuracy = 10) {
   const events = [];
 
   // Zoek eerst rond waar ze was: bij een lus of een stuk dat twee keer gelopen wordt klopt dat het best.
-  let near = nearestOnLine(prep, pos, walk.progress - WINDOW_BACK_M, walk.progress + WINDOW_AHEAD_M);
+  const prefer = Math.max(0, walk.progress - SLACK_M);
+  let near = nearestOnLine(prep, pos, walk.progress - WINDOW_BACK_M, walk.progress + WINDOW_AHEAD_M, prefer);
   if (!near || near.dist > OFF_ROUTE_M) {
-    const anywhere = nearestOnLine(prep, pos);
+    const anywhere = nearestOnLine(prep, pos, -Infinity, Infinity, prefer);
     if (anywhere && anywhere.dist <= OFF_ROUTE_M) near = anywhere;
     else if (!near) near = anywhere;
   }
@@ -44,6 +50,7 @@ export function update(walk, pos, accuracy = 10) {
   const onRoute = near.dist <= (walk.off ? BACK_ON_ROUTE_M : OFF_ROUTE_M);
   if (onRoute) {
     walk.progress = near.along;
+    if (near.along < prep.total * FINISH_AFTER) walk.seenEarly = true;
     walk.offCount = 0;
     if (walk.off) {
       walk.off = false;
@@ -61,14 +68,16 @@ export function update(walk, pos, accuracy = 10) {
   for (const item of walk.pois) {
     const { poi } = item;
     if (SILENT.has(poi.cat) || walk.notified.has(poi.id)) continue;
-    if (haversine(pos, [poi.lat, poi.lng]) <= POI_ALERT_M) {
+    // Een molen of café kan 150 m van het pad liggen: melden zodra ze erlangs loopt
+    const passing = onRoute && Math.abs(walk.progress - item.along) <= PASS_M;
+    if (passing || haversine(pos, [poi.lat, poi.lng]) <= POI_ALERT_M) {
       walk.notified.add(poi.id);
       events.push({ type: 'poi', poi });
     }
   }
 
   const end = prep.line[prep.line.length - 1];
-  if (!walk.finished && walk.progress >= prep.total * FINISH_AFTER && haversine(pos, end) <= FINISH_M) {
+  if (!walk.finished && walk.seenEarly && walk.progress >= prep.total * FINISH_AFTER && haversine(pos, end) <= FINISH_M) {
     walk.finished = true;
     events.push({ type: 'finish' });
   }
@@ -98,5 +107,5 @@ export function muteOffRoute(walk) {
 }
 
 export function snapshot(walk) {
-  return { progress: walk.progress, notified: [...walk.notified], started: walk.started };
+  return { progress: walk.progress, notified: [...walk.notified], started: walk.started, seenEarly: walk.seenEarly };
 }

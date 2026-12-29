@@ -5,7 +5,7 @@ import { pickDistinct, scoreCandidate } from './score.js';
 
 const BROUTER = 'https://brouter.de/brouter';
 const PROFILE = 'hiking-beta';
-const TIMEOUT_MS = 25000;
+const TIMEOUT_MS = 15000;
 
 async function brouter(params) {
   const ctrl = new AbortController();
@@ -95,31 +95,44 @@ async function circleTrip(start, targetM, seed) {
   return brouter({ lonlats: lonlat([start, ...pts, start]) });
 }
 
-async function inBatches(jobs, size, onProgress) {
-  const out = [];
+const DEADLINE_MS = 70000;
+
+// Draait de taken met `size` tegelijk. Stopt met nieuwe taken na de tijdslimiet.
+async function inBatches(jobs, size, deadline, onProgress) {
+  const ok = [];
+  let failed = 0;
   let done = 0;
   for (let i = 0; i < jobs.length; i += size) {
+    if (Date.now() > deadline) break;
     const results = await Promise.allSettled(jobs.slice(i, i + size).map((job) => job()));
     for (const r of results) {
       done++;
       onProgress?.(done, jobs.length);
-      if (r.status === 'fulfilled') out.push(r.value);
+      if (r.status === 'fulfilled') ok.push(r.value);
+      else failed++;
     }
   }
-  return out;
+  return { ok, failed };
 }
 
-// Geeft hooguit drie voorstellen, beste eerst. Gooit een fout als er niets bruikbaars uitkomt.
+// Geeft hooguit drie voorstellen, beste eerst.
+// Gooit 'server' als de rekenserver niet antwoordt en 'geen-rondje' als er niets bruikbaars uitkomt.
 // De server weigert veel verzoeken tegelijk, daarom twee richtingen tegelijk en niet meer.
 export async function generateLoops(start, targetM, pois, libraryPreps, onProgress) {
+  const deadline = Date.now() + DEADLINE_MS;
   const score = (lines) => lines.map((l) => scoreCandidate(l, targetM, pois, libraryPreps)).filter(Boolean);
   const bearings = [0, 60, 120, 180, 240, 300];
-  let scored = score(await inBatches(bearings.map((b) => () => loopWithDetour(start, targetM, b)), 2, onProgress));
+  const first = await inBatches(bearings.map((b) => () => loopWithDetour(start, targetM, b)), 2, deadline, onProgress);
+  // Alles mislukt: de server is weg of weigert. Meer verzoeken sturen maakt dat alleen erger.
+  if (!first.ok.length && first.failed) throw new Error('server');
+  let scored = score(first.ok);
   if (scored.length < 2) {
-    scored = scored.concat(score(await inBatches([45, 135, 225, 315].map((d) => () => roundTrip(start, targetM, d)), 2)));
+    const second = await inBatches([45, 135, 225, 315].map((d) => () => roundTrip(start, targetM, d)), 2, deadline);
+    scored = scored.concat(score(second.ok));
   }
   if (!scored.length) {
-    scored = score(await inBatches([0, 1, 2].map((s) => () => circleTrip(start, targetM, s)), 2));
+    const third = await inBatches([0, 1, 2].map((s) => () => circleTrip(start, targetM, s)), 2, deadline);
+    scored = score(third.ok);
   }
   if (!scored.length) throw new Error('geen-rondje');
   return pickDistinct(scored, 3);

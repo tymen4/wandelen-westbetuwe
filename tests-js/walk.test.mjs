@@ -98,3 +98,36 @@ test('herstel na sluiten van de app', () => {
   assert.deepEqual(types(r), [], 'het café meldt zich niet opnieuw');
   assert.ok(r.progress > 300);
 });
+
+// Uit de codereview van 2026-12-29
+
+test('heen en terug over hetzelfde pad: voortgang loopt door op de terugweg', () => {
+  const out = [];
+  for (let i = 0; i <= 20; i++) out.push([51.88, 5.28 + i * 0.0007]);       // c. 960 m heen
+  const line = [...out, ...out.slice(0, -1).reverse()];                      // en terug
+  const walk = createWalk(line, []);
+  let last = 0;
+  for (const p of line) {
+    const r = update(walk, p);
+    assert.ok(r.progress >= last - 1, `voortgang zakt niet terug (${Math.round(r.progress)} na ${Math.round(last)})`);
+    last = r.progress;
+  }
+  assert.ok(last > walk.prep.total * 0.95);
+  assert.equal(walk.finished, true);
+});
+
+test('POI op 100 m van de lijn meldt zich bij het passeren', () => {
+  const pois = [{ id: 'molen', cat: 'molen', lat: 51.8809, lng: 5.285 }];   // 100 m ten noorden van de eerste zijde
+  const walk = createWalk(SQUARE, pois);
+  assert.deepEqual(types(update(walk, [51.88, 5.282])), []);
+  assert.deepEqual(types(update(walk, [51.88, 5.2849])), ['poi']);
+});
+
+test('rondje: starten naast het laatste stuk geeft geen aankomst', () => {
+  const walk = createWalk(SQUARE, []);
+  // 45 m ten westen van de laatste zijde, vlak bij de start: de eerste zijde is verder weg
+  const r1 = update(walk, [51.8802, 5.27935]);
+  const r2 = update(walk, A);
+  assert.deepEqual([...types(r1), ...types(r2)], []);
+  assert.ok(r2.progress < 100, 'ze staat aan het begin, niet aan het eind');
+});

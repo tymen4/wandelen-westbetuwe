@@ -81,8 +81,10 @@ def build_pois(osm_data, rce_data, ring, wiki, buffer_m):
             poi["_heritage"] = bool(tags.get("heritage") or tags.get("heritage:operator") or tags.get("ref:rce"))
         if tags.get("opening_hours") and cat in ("eten", "boerderijwinkel", "veer", "toilet", "fort", "kasteel", "molen"):
             poi["hours"] = tags["opening_hours"]
-        if tags.get("website") or tags.get("contact:website"):
-            poi["url"] = tags.get("website") or tags.get("contact:website")
+        url = tags.get("website") or tags.get("contact:website") or ""
+        # OSM is door iedereen te bewerken: alleen gewone webadressen doorlaten
+        if url.lower().startswith(("http://", "https://")):
+            poi["url"] = url
         key = tags.get("wikipedia") or tags.get("wikidata")
         if key and key in wiki and cat not in SILENT:
             poi["text"] = wiki[key]["text"]

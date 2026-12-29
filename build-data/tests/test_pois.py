@@ -63,3 +63,11 @@ def test_wikipedia_text_is_attached():
     pois = build_pois(data, rce(), RING, wiki, 5000)
     assert pois[0]["text"] == "Korenmolen uit 1913."
     assert pois[0]["textSource"].startswith("https://nl.wikipedia.org")
+
+
+def test_only_web_urls_are_kept():
+    data = osm(node(1, 51.5, 5.5, amenity="cafe", name="A", website="javascript:alert(1)"),
+               node(2, 51.6, 5.5, amenity="cafe", name="B", website="https://example.org"))
+    pois = build_pois(data, rce(), RING, {}, 5000)
+    assert "url" not in pois[0]
+    assert pois[1]["url"] == "https://example.org"

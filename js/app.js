@@ -9,6 +9,8 @@ const L = window.L;
 const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const km = (v) => `${String(v).replace('.', ',')} km`;
+// Links komen uit OpenStreetMap, waar iedereen kan schrijven: alleen gewone webadressen toelaten.
+const safeUrl = (u) => (/^https?:\/\//i.test(String(u || '')) ? String(u) : '');
 
 const POI = {
   bank: ['🪑', 'Bankje'], picknick: ['🧺', 'Picknickplek'], toilet: ['🚻', 'Toilet'], water: ['🚰', 'Drinkwater'],
@@ -102,10 +104,10 @@ function iconCounts(route) {
 function initMap() {
   map = L.map('map', { zoomControl: true, attributionControl: true, zoomSnap: 0.5 }).setView(HOME, 13);
   baseBrt = L.tileLayer('https://service.pdok.nl/brt/achtergrondkaart/wmts/v2_0/standaard/EPSG:3857/{z}/{x}/{y}.png', {
-    minZoom: 9, maxZoom: 19, attribution: 'Kaart: <a href="https://www.kadaster.nl">Kadaster</a> (CC BY 4.0)',
+    minZoom: 9, maxZoom: 19, crossOrigin: true, attribution: 'Kaart: <a href="https://www.kadaster.nl">Kadaster</a> (CC BY 4.0)',
   }).addTo(map);
   baseLucht = L.tileLayer('https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{z}/{x}/{y}.jpeg', {
-    minZoom: 9, maxZoom: 19, attribution: 'Luchtfoto: Beeldmateriaal Nederland (CC BY 4.0)',
+    minZoom: 9, maxZoom: 19, crossOrigin: true, attribution: 'Luchtfoto: Beeldmateriaal Nederland (CC BY 4.0)',
   });
   map.attributionControl.setPrefix(false);
   overviewLayer = L.layerGroup();
@@ -121,9 +123,9 @@ function initMap() {
 
 function poiMarker(poi, { small = false, nr = null } = {}) {
   const [icon, label] = POI[poi.cat];
-  const size = small ? 22 : 34;
+  // Het tikdoel is altijd 44 px, ook als het icoon zelf klein getekend is
   const marker = L.marker([poi.lat, poi.lng], {
-    icon: L.divIcon({ className: '', html: `<div class="marker marker-poi${small ? ' small' : ''}">${icon}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] }),
+    icon: L.divIcon({ className: 'marker-hit', html: `<div class="marker marker-poi${small ? ' small' : ''}">${icon}</div>`, iconSize: [44, 44], iconAnchor: [22, 22] }),
     title: poi.name || label, keyboard: false, zIndexOffset: small ? 0 : 200,
   });
   marker.on('click', () => showPoi(poi, nr));
@@ -422,9 +424,9 @@ function poiBody(poi) {
   const parts = [];
   if (poi.text) parts.push(`<p>${esc(poi.text)}</p>`);
   if (poi.hours) parts.push(`<p><strong>Open:</strong> ${esc(hoursText(poi.hours))}<br><small>Volgens OpenStreetMap, kan verouderd zijn.</small></p>`);
-  if (poi.textSource) parts.push(`<p><a href="${esc(poi.textSource)}" target="_blank" rel="noopener">Tekst: Wikipedia (CC BY-SA)</a></p>`);
-  if (poi.url) parts.push(`<p><a href="${esc(poi.url)}" target="_blank" rel="noopener">${poi.cat === 'monument' ? 'Bekijk in het monumentenregister' : 'Website'}</a></p>`);
-  if (poi.monument) parts.push(`<p><a href="${esc(poi.monument)}" target="_blank" rel="noopener">Rijksmonument: bekijk in het register</a></p>`);
+  if (safeUrl(poi.textSource)) parts.push(`<p><a href="${esc(poi.textSource)}" target="_blank" rel="noopener">Tekst: Wikipedia (CC BY-SA)</a></p>`);
+  if (safeUrl(poi.url)) parts.push(`<p><a href="${esc(poi.url)}" target="_blank" rel="noopener">${poi.cat === 'monument' ? 'Bekijk in het monumentenregister' : 'Website'}</a></p>`);
+  if (safeUrl(poi.monument)) parts.push(`<p><a href="${esc(poi.monument)}" target="_blank" rel="noopener">Rijksmonument: bekijk in het register</a></p>`);
   return { label, html: parts.join('') };
 }
 
@@ -505,16 +507,17 @@ async function makeLoops() {
     }));
     for (const key of [...state.preps.keys()]) if (key.startsWith('voorstel')) { state.preps.delete(key); state.along.delete(key); }
     state.selectedProposal = 0;
-    go('#/voorstellen');
+    if (document.body.dataset.view === 'maak') go('#/voorstellen');
   } catch (err) {
     btn.disabled = false;
+    if (document.body.dataset.view !== 'maak') return;
     const text = err && err.geo
       ? locationHelp(err.geo)
       : !navigator.onLine
         ? 'Er is geen internet. Een rondje maken lukt nu niet. De vaste routes werken wel.'
         : err && err.message === 'geen-rondje'
           ? 'Hier is geen goed rondje van deze lengte te vinden. Kies een andere afstand of een andere plek.'
-          : 'Het maken van rondjes lukt nu niet. Probeer het over een paar minuten opnieuw.';
+          : 'De rekenserver voor rondjes is nu niet bereikbaar. Probeer het over een paar minuten opnieuw. De vaste routes werken wel.';
     status.innerHTML = `<div class="notice warn">${text}</div>`;
   }
 }
@@ -562,8 +565,17 @@ function renderProposals() {
 
 // ---------- Wandelmodus ----------
 
+function unlockAudio() {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx && !audioCtx) audioCtx = new Ctx();
+    if (audioCtx && audioCtx.state !== 'running') audioCtx.resume();
+  } catch { /* geen geluid beschikbaar */ }
+}
+
 function beep(kind) {
   if (!audioCtx) return;
+  if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
   const notes = kind === 'off' ? [[330, 0, 0.22], [247, 0.26, 0.3]] : kind === 'finish' ? [[523, 0, 0.16], [659, 0.18, 0.16], [784, 0.36, 0.3]] : [[659, 0, 0.16], [880, 0.2, 0.24]];
   const t0 = audioCtx.currentTime + 0.02;
   for (const [freq, at, dur] of notes) {
@@ -596,11 +608,7 @@ async function requestWakeLock() {
 }
 
 function startWalk(route, reversed, saved = null) {
-  try {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (Ctx && !audioCtx) audioCtx = new Ctx();
-    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
-  } catch { /* geen geluid beschikbaar */ }
+  unlockAudio();
   const line = prepFor(route, reversed).line;
   walk = { route, reversed, state: createWalk(line, state.pois, saved || {}), follow: true, gotFix: false, lastSave: 0, last: null, geoError: null, cards: [] };
   store.setActiveWalk({ route, reversed, snap: snapshot(walk.state) });
@@ -687,7 +695,7 @@ function paintWalk() {
       ${html}
       <button class="btn primary" data-action="close-card">${walk.cards.length > 1 ? `Volgende (nog ${walk.cards.length - 1})` : 'Sluiten'}</button></div>`;
   }
-  $('#walk').innerHTML = `
+  const panel = `
     <div class="walk-top">
       <div class="big">Nog ${formatKm(remaining)} · c. ${formatDuration(minutesFor(remaining))}</div>
       <div class="small">${esc(walk.route.name)}</div>
@@ -699,8 +707,26 @@ function paintWalk() {
         <button class="btn" data-action="recenter">Waar ben ik</button>
         <button class="btn danger" data-action="stop-walk">Stop</button>
       </div>
-    </div>
-    ${cardHtml}`;
+    </div>`;
+  // Alleen schrijven als er iets veranderd is: anders verspringt een kaartje dat ze aan het lezen is
+  // en kan een tik op een knop verloren gaan.
+  setHtml('walk-panel', panel);
+  setHtml('walk-card', cardHtml);
+}
+
+const painted = {};
+function setHtml(id, html) {
+  let el = document.getElementById(id);
+  if (!el) {
+    el = document.createElement('div');
+    el.id = id;
+    $('#walk').appendChild(el);
+    painted[id] = null;
+  }
+  if (painted[id] !== html) {
+    el.innerHTML = html;
+    painted[id] = html;
+  }
 }
 
 // ---------- Bediening ----------
@@ -765,7 +791,7 @@ const actions = {
     const id = state.currentRoute.id;
     startWalk(state.currentRoute, state.reversed && state.reversedFor === id);
   },
-  resume: () => go('#/wandel'),
+  resume: () => { unlockAudio(); go('#/wandel'); },
   'discard-walk': () => { store.setActiveWalk(null); renderRoutes(); },
   'stop-walk': () => showModal(`<h2>Wandeling stoppen?</h2>
       <button class="btn danger" data-action="finish-walk">Ja, stop</button>
@@ -807,6 +833,7 @@ const actions = {
 function wire() {
   document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-action]');
+    if (walk) unlockAudio(); // na een telefoontje of vergrendeling zet een tik het geluid weer aan
     if (el) {
       e.preventDefault();
       actions[el.dataset.action]?.(el);
@@ -845,7 +872,10 @@ function wire() {
   window.addEventListener('offline', net);
   net();
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && walk) requestWakeLock();
+    if (document.visibilityState === 'visible' && walk) {
+      requestWakeLock();
+      unlockAudio();
+    }
   });
 }
 
