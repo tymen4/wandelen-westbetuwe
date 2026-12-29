@@ -48,10 +48,14 @@ async function loadData() {
       return r.json();
     })),
   );
-  state.routes = routes.routes;
-  state.attribution = routes.attribution;
-  state.pois = pois.pois;
-  state.places = places.places.filter((p) => p.inside && p.kind !== 'hamlet');
+  // Een half binnengekomen of verkeerd bestand mag de app niet laten vastlopen: alleen bruikbare regels gaan mee
+  const point = (lat, lng) => Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+  if (!routes || !Array.isArray(routes.routes) || !pois || !Array.isArray(pois.pois) || !places || !Array.isArray(places.places)) throw new Error('vorm');
+  state.routes = routes.routes.filter((r) => r && typeof r.id === 'string' && typeof r.name === 'string' && Number.isFinite(r.km)
+    && Array.isArray(r.line) && r.line.length >= 2 && r.line.every((q) => Array.isArray(q) && point(q[0], q[1])) && Array.isArray(r.start) && point(r.start[0], r.start[1]));
+  state.attribution = typeof routes.attribution === 'string' ? routes.attribution : '';
+  state.pois = pois.pois.filter((q) => q && typeof q.id === 'string' && Object.hasOwn(POI, q.cat) && point(q.lat, q.lng));
+  state.places = places.places.filter((q) => q && typeof q.name === 'string' && point(q.lat, q.lng) && q.inside && q.kind !== 'hamlet');
   if (!state.places.some((p) => p.name === state.place) && state.place !== 'Bij mij') state.place = 'Geldermalsen';
 }
 
@@ -104,7 +108,7 @@ function iconCounts(route) {
 function initMap() {
   map = L.map('map', { zoomControl: true, attributionControl: true, zoomSnap: 0.5 }).setView(HOME, 13);
   baseBrt = L.tileLayer('https://service.pdok.nl/brt/achtergrondkaart/wmts/v2_0/standaard/EPSG:3857/{z}/{x}/{y}.png', {
-    minZoom: 9, maxZoom: 19, crossOrigin: true, attribution: 'Kaart: <a href="https://www.kadaster.nl">Kadaster</a> (CC BY 4.0)',
+    minZoom: 9, maxZoom: 19, crossOrigin: true, attribution: 'Kaart: Kadaster (CC BY 4.0)',
   }).addTo(map);
   baseLucht = L.tileLayer('https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{z}/{x}/{y}.jpeg', {
     minZoom: 9, maxZoom: 19, crossOrigin: true, attribution: 'Luchtfoto: Beeldmateriaal Nederland (CC BY 4.0)',
@@ -202,7 +206,10 @@ const MAP_POI_ZOOM = 15;
 function drawMapPois() {
   poiLayer.clearLayers();
   const zoom = map.getZoom();
-  $('#map-hint').hidden = zoom >= MAP_POI_ZOOM;
+  // De kaart kan nog bewegen nadat je de kaart-tab al verlaten hebt: dan is de hint er niet meer
+  const hint = $('#map-hint');
+  if (!hint || document.body.dataset.view !== 'kaart') return;
+  hint.hidden = zoom >= MAP_POI_ZOOM;
   if (zoom < MAP_POI_ZOOM) return;
   const bounds = map.getBounds().pad(0.1);
   for (const poi of state.pois) {
@@ -226,13 +233,20 @@ function showMe(pos, accuracy) {
 
 // ---------- Locatie ----------
 
+// Een meting zonder bruikbare coördinaten wordt overgeslagen: de kaart loopt stuk op NaN
+function readPosition(p) {
+  const c = p && p.coords;
+  if (!c || !Number.isFinite(c.latitude) || !Number.isFinite(c.longitude) || Math.abs(c.latitude) > 90 || Math.abs(c.longitude) > 180) return null;
+  return [c.latitude, c.longitude];
+}
+
 function startWatching(onError) {
   if (watchId !== null || !navigator.geolocation) {
     if (!navigator.geolocation) onError?.({ code: 0 });
     return;
   }
   watchId = navigator.geolocation.watchPosition(
-    (p) => onPosition([p.coords.latitude, p.coords.longitude], p.coords.accuracy),
+    (p) => { const pos = readPosition(p); if (pos) onPosition(pos, p.coords.accuracy); },
     (err) => onError?.(err),
     { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 },
   );
@@ -280,7 +294,13 @@ function setView(view, { title = '', back = null } = {}) {
   window.scrollTo(0, 0);
 }
 
+// Een kapot adres (bijvoorbeeld een losse %) mag geen fout geven: dan bestaat de route gewoon niet
+function safeDecode(text) {
+  try { return decodeURIComponent(text); } catch { return ''; }
+}
+
 function render() {
+  if (!state.loaded) return showLoadError();   // zonder routes valt er niets te tonen, op geen enkel scherm
   const hash = location.hash || '#/routes';
   const [, view, arg] = hash.split('/');
   if (walk && view !== 'wandel') {
@@ -293,7 +313,7 @@ function render() {
   switch (view) {
     case 'kaart': return renderMapView();
     case 'bewaard': return renderSaved();
-    case 'route': return renderRoute(decodeURIComponent(arg || ''));
+    case 'route': return renderRoute(safeDecode(arg || ''));
     case 'maak': return renderMake();
     case 'voorstellen': return renderProposals();
     case 'wandel': return renderWalk();
@@ -330,7 +350,7 @@ function renderRoutes() {
     ? `<div class="notice"><strong>Zet de app op je beginscherm.</strong> Dan werkt hij ook zonder internet.
        <div class="btn-row"><button class="btn" data-action="install-help">Hoe?</button>
        <button class="btn plain" data-action="install-hide">Niet nu</button></div></div>` : '';
-  const whereLabel = state.place === 'Bij mij' ? 'bij jou vandaan' : `van ${esc(state.place)}`;
+  const whereLabel = state.place !== 'Bij mij' ? `van ${esc(state.place)}` : state.me ? 'bij jou vandaan' : 'van Geldermalsen';
   $('#content').innerHTML = `
     ${resume}${install}
     <label class="field"><span>Routes in de buurt van</span><select id="place">${options}</select></label>
@@ -429,9 +449,9 @@ function poiBody(poi) {
   const parts = [];
   if (poi.text) parts.push(`<p>${esc(poi.text)}</p>`);
   if (poi.hours) parts.push(`<p><strong>Open:</strong> ${esc(hoursText(poi.hours))}<br><small>Volgens OpenStreetMap, kan verouderd zijn.</small></p>`);
-  if (safeUrl(poi.textSource)) parts.push(`<p><a href="${esc(poi.textSource)}" target="_blank" rel="noopener">Tekst: Wikipedia (CC BY-SA)</a></p>`);
-  if (safeUrl(poi.url)) parts.push(`<p><a href="${esc(poi.url)}" target="_blank" rel="noopener">${poi.cat === 'monument' ? 'Bekijk in het monumentenregister' : 'Website'}</a></p>`);
-  if (safeUrl(poi.monument)) parts.push(`<p><a href="${esc(poi.monument)}" target="_blank" rel="noopener">Rijksmonument: bekijk in het register</a></p>`);
+  if (safeUrl(poi.textSource)) parts.push(`<p><a class="link" href="${esc(poi.textSource)}" target="_blank" rel="noopener">Tekst: Wikipedia (CC BY-SA)</a></p>`);
+  if (safeUrl(poi.url)) parts.push(`<p><a class="link" href="${esc(poi.url)}" target="_blank" rel="noopener">${poi.cat === 'monument' ? 'Bekijk in het monumentenregister' : 'Website'}</a></p>`);
+  if (safeUrl(poi.monument)) parts.push(`<p><a class="link" href="${esc(poi.monument)}" target="_blank" rel="noopener">Rijksmonument: bekijk in het register</a></p>`);
   return { label, html: parts.join('') };
 }
 
@@ -475,30 +495,33 @@ function renderMake() {
     <label class="field"><span>Vanaf waar?</span><select id="make-from">${options}</select></label>
     <div class="field"><span>Hoe ver?</span>
       <div class="chips" role="group" aria-label="Afstand">${[3, 5, 8, 10].map(chip).join('')}</div></div>
-    <button class="btn primary" data-action="make-go">Maak rondjes</button>
-    <p id="make-status" class="count" style="margin-top:14px" aria-live="polite"></p>`;
+    <button class="btn primary" data-action="make-go"${state.making ? ' disabled' : ''}>Maak rondjes</button>
+    <p id="make-status" class="count" style="margin-top:14px" aria-live="polite">${state.making ? '<div class="spinner"></div>Rondjes zoeken…' : ''}</p>`;
 }
 
 async function makeLoops() {
   const fromName = $('#make-from').value;
   const targetKm = store.prefs.get('makeKm', 5);
   store.prefs.set('makeFrom', fromName);
-  const status = $('#make-status');
-  const btn = document.querySelector('[data-action="make-go"]');
-  btn.disabled = true;
+  // Het scherm kan tijdens het zoeken opnieuw getekend worden (tik op een afstand): zoek de elementen steeds op
+  const setStatus = (html) => { const el = $('#make-status'); if (el) el.innerHTML = html; };
+  const setBusy = (busy) => { state.making = busy; const el = document.querySelector('[data-action="make-go"]'); if (el) el.disabled = busy; };
+  if (state.making) return;
+  setBusy(true);
   try {
     let start;
     if (fromName === 'Vanaf hier') {
-      status.innerHTML = '<div class="spinner"></div>Je locatie zoeken…';
+      setStatus('<div class="spinner"></div>Je locatie zoeken…');
       start = await currentPosition();
     } else {
       const p = state.places.find((x) => x.name === fromName);
+      if (!p) throw new Error('geen-rondje');
       start = [p.lat, p.lng];
     }
-    status.innerHTML = '<div class="spinner"></div>Rondjes zoeken. Dit duurt ongeveer een halve minuut.';
+    setStatus('<div class="spinner"></div>Rondjes zoeken. Dit duurt ongeveer een halve minuut.');
     const library = state.routes.map((r) => prepFor(r));
     const picked = await generateLoops(start, targetKm * 1000, state.pois, library, (done, total) => {
-      status.innerHTML = `<div class="spinner"></div>Rondjes zoeken: ${done} van ${total} richtingen bekeken.`;
+      setStatus(`<div class="spinner"></div>Rondjes zoeken: ${done} van ${total} richtingen bekeken.`);
     });
     const where = fromName === 'Vanaf hier' ? 'vanaf hier' : `vanaf ${fromName}`;
     state.proposals = picked.map((c, i) => ({
@@ -512,9 +535,10 @@ async function makeLoops() {
     }));
     for (const key of [...state.preps.keys()]) if (key.startsWith('voorstel')) { state.preps.delete(key); state.along.delete(key); }
     state.selectedProposal = 0;
+    setBusy(false);
     if (document.body.dataset.view === 'maak') go('#/voorstellen');
   } catch (err) {
-    btn.disabled = false;
+    setBusy(false);
     if (document.body.dataset.view !== 'maak') return;
     const text = err && err.geo
       ? locationHelp(err.geo)
@@ -522,8 +546,10 @@ async function makeLoops() {
         ? 'Er is geen internet. Een rondje maken lukt nu niet. De vaste routes werken wel.'
         : err && err.message === 'geen-rondje'
           ? 'Hier is geen goed rondje van deze lengte te vinden. Kies een andere afstand of een andere plek.'
+          : err && err.message === 'traag'
+            ? 'De rekenserver voor rondjes is nu te druk. Probeer het over een paar minuten opnieuw, of kies een vaste route.'
           : 'De rekenserver voor rondjes is nu niet bereikbaar. Probeer het over een paar minuten opnieuw. De vaste routes werken wel.';
-    status.innerHTML = `<div class="notice warn">${text}</div>`;
+    setStatus(`<div class="notice warn">${text}</div>`);
   }
 }
 
@@ -531,7 +557,7 @@ function currentPosition() {
   return new Promise((resolve, reject) => {
     if (!navigator.geolocation) return reject({ geo: { code: 0 } });
     navigator.geolocation.getCurrentPosition(
-      (p) => { state.me = [p.coords.latitude, p.coords.longitude]; resolve(state.me); },
+      (p) => { const pos = readPosition(p); if (!pos) return reject({ geo: { code: 2 } }); state.me = pos; resolve(pos); },
       (err) => reject({ geo: err }),
       { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 },
     );
@@ -555,7 +581,7 @@ function renderProposals() {
     all.push(...p.line);
   });
   L.marker(state.proposals[0].line[0], {
-    icon: L.divIcon({ className: '', html: '<div class="marker marker-start">S</div>', iconSize: [34, 34], iconAnchor: [17, 17] }), interactive: false,
+    icon: L.divIcon({ className: '', html: '<div class="marker marker-start">S</div>', iconSize: [34, 34], iconAnchor: [17, 17] }), interactive: false, keyboard: false,
   }).addTo(routeLayer);
   fitRoute(all);
   $('#content').innerHTML = state.proposals.map((p, i) => `
@@ -636,7 +662,7 @@ function renderWalk() {
     return startWalk(active.route, active.reversed, active.snap);
   }
   setView('wandel');
-  drawRoute(walk.route, { reversed: walk.reversed, fit: !walk.gotFix });
+  drawRoute(walk.route, { reversed: walk.reversed !== walk.state.flipped, fit: !walk.gotFix });
   startWatching((err) => {
     if (walk) { walk.geoError = err; paintWalk(); }
   });
@@ -656,9 +682,18 @@ function onWalkPosition(pos, accuracy) {
   for (const ev of result.events) {
     if (ev.type === 'poi') { walk.cards.push(ev.poi); walk.fired = (walk.fired || 0) + 1; beep('poi'); }
     if (ev.type === 'off') beep('off');
+    if (ev.type === 'wrongway') {
+      // Ze loopt andersom: de pijlen draaien mee
+      walk.flipNote = true;
+      drawRoute(walk.route, { reversed: walk.reversed !== walk.state.flipped, fit: false });
+      beep('poi');
+    }
     if (ev.type === 'finish') {
       beep('finish');
-      showModal(`<h2>Je bent er!</h2><p>${esc(walk.route.name)}: ${km(walk.route.km)} gelopen.</p>
+      // Wat vlak bij het eindpunt ligt (een theetuin, een café) hoort bij de aankomst
+      const nearby = walk.cards.splice(0).map((poi) => esc(poi.name || POI[poi.cat][1]));
+      showModal(`<h2>Je bent er!</h2><p>${esc(walk.route.name)}: ${km(walk.route.km)}.</p>
+        ${nearby.length ? `<p>Hier vlakbij: ${nearby.join(', ')}.</p>` : ''}
         <button class="btn primary" data-action="finish-walk">Klaar</button>`);
     }
   }
@@ -679,7 +714,10 @@ function paintWalk() {
   let note = '';
   if (walk.geoError) note = `<div class="walk-note">${locationHelp(walk.geoError)}</div>`;
   else if (!walk.gotFix) note = '<div class="walk-note">Je locatie zoeken… Houd de telefoon even stil buiten.</div>';
-  else if (walk.noWakeLock && !walk.wakeNoteClosed && !walk.cards.length) {
+  else if (walk.flipNote && !walk.cards.length) {
+    note = `<div class="walk-note">Je loopt de route andersom. Dat kan gewoon: de pijlen op de kaart zijn omgedraaid.
+      <button class="btn plain" data-action="close-flip-note" style="margin-top:8px">Begrepen</button></div>`;
+  } else if (walk.noWakeLock && !walk.wakeNoteClosed && !walk.cards.length) {
     note = `<div class="walk-note">Het scherm kan vanzelf uitgaan. Zet in Instellingen bij Scherm en helderheid “Automatisch slot” op Nooit tijdens het wandelen.
       <button class="btn plain" data-action="close-wake-note" style="margin-top:8px">Begrepen</button></div>`;
   }
@@ -702,7 +740,9 @@ function paintWalk() {
   }
   const panel = `
     <div class="walk-top">
-      <div class="big">Nog ${formatKm(remaining)} · c. ${formatDuration(minutesFor(remaining))}</div>
+      <div class="big">${r && r.approaching
+        ? (r.distToRoute > 20000 ? 'Je bent ver van deze route' : `Nog ${formatKm(r.distToRoute)} tot de route`)
+        : `Nog ${formatKm(remaining)} · c. ${formatDuration(minutesFor(remaining))}`}</div>
       <div class="small">${esc(walk.route.name)}</div>
     </div>
     ${alert || note}
@@ -753,6 +793,7 @@ const actions = {
     if (poi) showPoi(poi, Number(el.dataset.nr));
   },
   'close-modal': closeModal,
+  reload: () => location.reload(),
   reverse: () => {
     const id = state.currentRoute.id;
     state.reversed = !(state.reversed && state.reversedFor === id);
@@ -761,17 +802,28 @@ const actions = {
   },
   save: () => {
     const route = state.currentRoute;
+    const failed = () => showModal(`<h2>Bewaren lukt niet</h2><p>Dit toestel laat de app nu niets opslaan. Dat gebeurt in een privévenster van Safari, of als de opslag vol is.</p>
+      <button class="btn primary" data-action="close-modal">Sluiten</button>`);
     if (route.kind === 'voorstel') {
-      const own = { ...route, id: 'eigen-' + Date.now(), name: route.saveName, kind: 'eigen' };
-      delete own.saveName;
-      store.addOwnRoute(own);
-      showModal(`<h2>Bewaard</h2><p>${esc(own.name)} staat nu onder Bewaard.</p><button class="btn primary" data-action="close-modal">Sluiten</button>`);
-    } else if (route.kind) {
-      store.addOwnRoute(route);
+      // Een voorstel dat al bewaard is niet nog een keer opslaan
+      const already = route.savedAs && store.ownRoutes().some((r) => r.id === route.savedAs);
+      if (!already) {
+        const own = { ...route, id: 'eigen-' + Date.now(), name: route.saveName, kind: 'eigen' };
+        delete own.saveName;
+        delete own.savedAs;
+        if (!store.addOwnRoute(own)) return failed();
+        route.savedAs = own.id;
+      }
+      showModal(`<h2>Bewaard</h2><p>${esc(route.saveName)} staat ${already ? 'al' : 'nu'} onder Bewaard.</p><button class="btn primary" data-action="close-modal">Sluiten</button>`);
+      return;
+    }
+    if (route.kind) {
+      if (!store.addOwnRoute(route)) return failed();
     } else if (!store.isSaved(route.id)) {
       store.toggleSaved(route.id);
+      if (!store.isSaved(route.id)) return failed();
     }
-    if (route.kind !== 'voorstel') renderRoute(route.id);
+    renderRoute(route.id);
   },
   unsave: () => {
     const route = state.currentRoute;
@@ -815,6 +867,7 @@ const actions = {
   'mute-off': () => { muteOffRoute(walk.state); paintWalk(); },
   'close-card': () => { walk.cards.shift(); paintWalk(); },
   'close-wake-note': () => { walk.wakeNoteClosed = true; paintWalk(); },
+  'close-flip-note': () => { walk.flipNote = false; paintWalk(); },
   locate: () => {
     startWatching((err) => showModal(`<h2>Locatie</h2><p>${locationHelp(err)}</p><button class="btn primary" data-action="close-modal">Sluiten</button>`));
     if (state.me) map.setView(state.me, 15);
@@ -887,19 +940,28 @@ function wire() {
   });
 }
 
+function showLoadError() {
+  document.body.dataset.view = 'routes';
+  $('#content').innerHTML = `<div class="notice warn"><strong>De routes konden niet geladen worden.</strong> Controleer de internetverbinding.
+    <button class="btn primary" data-action="reload" style="margin-top:12px">Opnieuw proberen</button></div>`;
+}
+
 async function init() {
   initMap();
   wire();
   try {
     await loadData();
   } catch {
-    $('#content').innerHTML = `<div class="notice warn">De routes konden niet geladen worden. Controleer de internetverbinding en open de app opnieuw.</div>`;
-    document.body.dataset.view = 'routes';
-    return;
+    return showLoadError();
   }
+  state.loaded = true;
   store.migrateOldRoutes((line) => prepareLine(line).total);
   if (store.activeWalk() && location.hash === '#/wandel') location.hash = '#/routes';
   render();
+  // "Bij mij" is onthouden van de vorige keer: zoek de locatie alvast op, zonder te zeuren als dat niet lukt
+  if (state.place === 'Bij mij' && !state.me) {
+    currentPosition().then(() => { if (document.body.dataset.view === 'routes') renderRoutes(); }).catch(() => {});
+  }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

@@ -240,3 +240,9 @@ body[data-view="wandel"] .leaflet-bottom { bottom: 190px; }
 
 /* In wandelmodus staat de resterende afstand bovenin: de balk "geen internet" mag die niet afdekken */
 body[data-view="wandel"] .offline { display: none; }
+
+/* Een losse link in een tekst is te klein om te raken: maak er een tikvlak van 44 px hoog van */
+a.link { display: inline-block; min-height: 44px; padding: 10px 14px 10px 0; font-weight: 600; }
+
+/* Een naam zonder spaties (een lang webadres, een samengesteld woord) breekt af in plaats van het scherm breder te maken */
+body { overflow-wrap: anywhere; }

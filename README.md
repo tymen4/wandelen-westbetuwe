@@ -33,6 +33,7 @@ cd build-data && python -m pytest tests            # dataverwerking
 node tests-e2e/smoke.cjs http://localhost:8765     # korte doorloop in een telefoonbrowser (Playwright)
 node tests-e2e/journey.cjs http://localhost:8765   # elk scherm en elke knop, ook zonder locatie en zonder internet
 node tests-e2e/walk-all.cjs http://localhost:8765  # alle 79 routes van start tot aankomst in de app (c. 4 minuten)
+node tests-e2e/attack.cjs http://localhost:8765    # vijandige data, kapotte adressen, laadfouten, onzin van de GPS, 1.500 willekeurige tikken
 ```
 
 De laatste twee gebruiken internet: `journey.cjs` vraagt echte rondjes op bij BRouter.

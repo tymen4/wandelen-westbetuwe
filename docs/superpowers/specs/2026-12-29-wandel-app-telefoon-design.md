@@ -135,6 +135,14 @@ Kaart bovenin met de lijn, daaronder een blad met een zichtbare sluitknop.
 - Een lopende wandeling overleeft het sluiten van de app: bij heropenen "Verder met Rondje Tricht?".
 - Geen GPS of geweigerde toestemming: gewone tekst met wat er aan de hand is en één oplossing.
 
+Toegevoegd na de gebruikstests (afwijking van het eerste ontwerp):
+
+- Aanlopen: zolang ze de route nog niet bereikt heeft, toont de kop "Nog X tot de route" en komt er geen melding dat ze van de route af is.
+- Halverwege instappen: bij een rondje begint de telling op de plek waar ze de route opstapt. Aankomst is dan daar, niet bij het officiële startpunt.
+- Andersom lopen: loopt ze netto 120 m tegen de richting in, dan draait de app de route om en meldt dat één keer.
+- Aankomst telt pas als ze genoeg gelopen heeft (rondje: de helft van de route) en er hooguit 80 m route over is.
+- Horeca meldt zich hooguit één keer per 400 m.
+
 ### Kaart
 
 Alle routes als dunne lijnen op de kaart, de eigen positie, POI's zichtbaar vanaf zoomniveau 15. Tik op een lijn opent het routedetail. Knop voor luchtfoto.
@@ -221,6 +229,8 @@ Gemeten bij Beesd, Tricht, Geldermalsen en Haaften (3 tot 10 km): 0% tot 21% dub
 Levert de hoofdmethode minder dan twee rondjes op, dan vult de app aan met `engineMode=4`, en daarna met de cirkelmethode.
 
 Een eigen padennetwerk in de app (bouwwijze A) blijft de vervolgstap als de voorstellen na proeflopen tegenvallen. Dat is een apart ontwerp.
+
+Toegevoegd na de tests: één zoekactie duurt hooguit 60 seconden en loopt tegelijk in hooguit twee richtingen. De app onderscheidt drie uitkomsten zonder voorstel: de server is onbereikbaar, de server is te traag, of op deze plek is geen rondje te maken (ook als er geen pad in de buurt ligt).
 
 ## Offline
 

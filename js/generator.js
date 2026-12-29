@@ -16,11 +16,16 @@ async function brouter(params, deadline = Infinity) {
   try {
     const url = `${BROUTER}?${new URLSearchParams({ profile: PROFILE, alternativeidx: '0', format: 'geojson', ...params })}`;
     const res = await fetch(url, { signal: ctrl.signal });
+    // 400 is een antwoord, geen storing: op deze plek ligt geen pad (water, buiten de kaart)
+    if (res.status === 400) throw Object.assign(new Error('geen pad'), { noPath: true });
     if (!res.ok) throw new Error('BRouter ' + res.status);
     const data = await res.json();
     const coords = data.features?.[0]?.geometry?.coordinates;
     if (!Array.isArray(coords) || coords.length < 2) throw new Error('geen route');
-    return coords.map(([lng, lat]) => [Math.round(lat * 1e5) / 1e5, Math.round(lng * 1e5) / 1e5]);
+    const line = coords.map((c) => [Math.round(Number(c?.[1]) * 1e5) / 1e5, Math.round(Number(c?.[0]) * 1e5) / 1e5]);
+    // Vertrouw het antwoord niet blind: elke coördinaat moet een gewoon getal op aarde zijn
+    if (!line.every(([lat, lng]) => Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) throw new Error('geen route');
+    return line;
   } finally {
     clearTimeout(timer);
   }
@@ -42,7 +47,8 @@ function offset(start, bearingDeg, meters) {
 async function loopWithDetour(start, targetM, bearing, deadline) {
   let reach = targetM / 2 / 1.5;
   let best = null;
-  for (let pass = 0; pass < 3; pass++) {
+  // Elke poging kost twee verzoeken aan een publieke server: hooguit één keer bijstellen
+  for (let pass = 0; pass < 2; pass++) {
     let line;
     try {
       line = await detour(start, bearing, reach, deadline);
@@ -52,7 +58,7 @@ async function loopWithDetour(start, targetM, bearing, deadline) {
     }
     const meters = prepareLine(line).total;
     if (!best || Math.abs(meters - targetM) < Math.abs(best.meters - targetM)) best = { line, meters };
-    if (Math.abs(meters - targetM) / targetM <= 0.1) break;
+    if (Math.abs(meters - targetM) / targetM <= 0.15) break;
     reach = Math.max(200, (reach * targetM) / meters);
     await sleep(150);
   }
@@ -110,43 +116,55 @@ async function circleTrip(start, targetM, seed, deadline) {
 
 const DEADLINE_MS = 60000;
 
-// Draait de taken met `size` tegelijk. Stopt met nieuwe taken na de tijdslimiet.
-async function inBatches(jobs, size, deadline, onProgress) {
+// Draait de taken met `size` tegelijk. Stopt met nieuwe taken na de tijdslimiet of als `enough()` waar is.
+async function inBatches(jobs, size, deadline, onBatch) {
   const ok = [];
   let failed = 0;
-  let done = 0;
   for (let i = 0; i < jobs.length; i += size) {
     if (Date.now() > deadline) break;
     const results = await Promise.allSettled(jobs.slice(i, i + size).map((job) => job()));
     for (const r of results) {
-      done++;
-      onProgress?.(done, jobs.length);
       if (r.status === 'fulfilled') ok.push(r.value);
       else failed++;
     }
+    if (onBatch && onBatch(ok, failed, Math.min(i + size, jobs.length), jobs.length) === 'stop') break;
   }
   return { ok, failed };
 }
 
-// Geeft hooguit drie voorstellen, beste eerst.
-// Gooit 'server' als de rekenserver niet antwoordt en 'geen-rondje' als er niets bruikbaars uitkomt.
-// De server weigert veel verzoeken tegelijk, daarom twee richtingen tegelijk en niet meer.
-export async function generateLoops(start, targetM, pois, libraryPreps, onProgress) {
-  const deadline = Date.now() + DEADLINE_MS;
+// Geeft hooguit drie voorstellen, beste eerst. Gooit:
+//   'server'       de rekenserver antwoordt niet of weigert
+//   'traag'        de tijd was op voordat er een bruikbaar rondje was
+//   'geen-rondje'  de server antwoordde, maar hier is geen rondje van deze lengte
+// De server is publiek en traag bij drukte: twee richtingen tegelijk, en stoppen zodra er drie goede zijn.
+export async function generateLoops(start, targetM, pois, libraryPreps, onProgress, { deadlineMs = DEADLINE_MS } = {}) {
+  const deadline = Date.now() + deadlineMs;
   const score = (lines) => lines.map((l) => scoreCandidate(l, targetM, pois, libraryPreps)).filter(Boolean);
-  const bearings = [0, 60, 120, 180, 240, 300];
-  const first = await inBatches(bearings.map((b) => () => loopWithDetour(start, targetM, b, deadline)), 2, deadline, onProgress);
-  // Alles mislukt: de server is weg of weigert. Meer verzoeken sturen maakt dat alleen erger.
-  if (!first.ok.length && first.failed) throw new Error('server');
+  // Eerst drie richtingen ver uit elkaar, dan de drie ertussen
+  const bearings = [0, 120, 240, 60, 180, 300];
+  let serverDown = false;
+  let noPath = 0;
+  const job = (b) => () => loopWithDetour(start, targetM, b, deadline).catch((err) => { if (err && err.noPath) noPath++; throw err; });
+  const first = await inBatches(bearings.map(job), 2, deadline, (ok, failed, done, total) => {
+    onProgress?.(done, total);
+    // De eerste twee allebei mislukt: de server is weg of weigert. Meer verzoeken maken dat alleen erger.
+    if (!ok.length && failed >= 2) { serverDown = true; return 'stop'; }
+    if (pickDistinct(score(ok), 3).length >= 3) return 'stop';
+    return null;
+  });
+  if (serverDown) throw new Error(noPath >= 2 ? 'geen-rondje' : Date.now() > deadline ? 'traag' : 'server');
   let scored = score(first.ok);
-  if (scored.length < 2) {
-    const second = await inBatches([45, 135, 225, 315].map((d) => () => roundTrip(start, targetM, d, deadline)), 2, deadline);
+  let answered = first.ok.length > 0;
+  if (scored.length < 2 && Date.now() < deadline) {
+    const second = await inBatches([45, 225].map((d) => () => roundTrip(start, targetM, d, deadline)), 2, deadline);
     scored = scored.concat(score(second.ok));
+    answered = answered || second.ok.length > 0;
   }
-  if (!scored.length) {
-    const third = await inBatches([0, 1, 2].map((s) => () => circleTrip(start, targetM, s, deadline)), 2, deadline);
+  if (!scored.length && Date.now() < deadline) {
+    const third = await inBatches([0, 1].map((n) => () => circleTrip(start, targetM, n, deadline)), 2, deadline);
     scored = score(third.ok);
+    answered = answered || third.ok.length > 0;
   }
-  if (!scored.length) throw new Error('geen-rondje');
+  if (!scored.length) throw new Error(Date.now() >= deadline ? 'traag' : answered ? 'geen-rondje' : 'server');
   return pickDistinct(scored, 3);
 }

@@ -43,7 +43,7 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: pa
 async function audit(page, view) {
   const report = await page.evaluate(() => {
     const out = { overflow: document.scrollingElement.scrollWidth - window.innerWidth, small: [] };
-    for (const el of document.querySelectorAll('button, a.btn, a.card, select, .tabs a, [data-action]')) {
+    for (const el of document.querySelectorAll('button, a, select, input, [data-action], [role="button"]')) {
       const r = el.getBoundingClientRect();
       if (!r.width || !r.height || getComputedStyle(el).visibility === 'hidden') continue;
       if (r.height < 44 || r.width < 44) out.small.push(`${(el.textContent || el.id).trim().slice(0, 30)} ${Math.round(r.width)}x${Math.round(r.height)}`);
@@ -281,6 +281,82 @@ async function audit(page, view) {
     await page.click('[data-action="discard-walk"]');
     expect((await page.locator('[data-action="resume"]').count()) === 0, 'melding blijft staan');
   });
+  // ---------- Niet netjes van start naar eind ----------
+  const KM_PER_DEG = 111320;
+  const stepsAlong = (line, from, to, step = 25) => {   // punten langs de lijn tussen twee afstanden (in m), ook achteruit
+    const cum = [0];
+    for (let i = 1; i < line.length; i++) cum.push(cum[i - 1] + Math.hypot((line[i][0] - line[i - 1][0]) * KM_PER_DEG, (line[i][1] - line[i - 1][1]) * KM_PER_DEG * Math.cos(line[i][0] * Math.PI / 180)));
+    const at = (m) => { let i = 1; while (i < line.length - 1 && cum[i] < m) i++; const t = (m - cum[i - 1]) / ((cum[i] - cum[i - 1]) || 1); return [line[i - 1][0] + (line[i][0] - line[i - 1][0]) * t, line[i - 1][1] + (line[i][1] - line[i - 1][1]) * t]; };
+    const total = cum[cum.length - 1]; const out = []; const dir = to >= from ? 1 : -1;
+    for (let m = from; dir > 0 ? m <= to : m >= to; m += dir * step) out.push(at(Math.max(0, Math.min(total, m))));
+    return { out, total };
+  };
+  const beginWalk = async (pos) => {
+    await context.setGeolocation({ latitude: pos[0], longitude: pos[1], accuracy: 8 });
+    await page.goto('about:blank');
+    await page.goto(`${BASE}/index.html#/route/${tricht.id}`);
+    await page.waitForSelector('[data-action="start-walk"]');
+    await page.click('[data-action="start-walk"]');
+    await page.waitForSelector('.walk-top .big');
+    await setPos(context, page, pos);
+  };
+  const closeCards = async () => { while (await page.locator('#walk-card .poi-card').count()) await page.click('[data-action="close-card"]'); };
+  const leaveWalk = async () => {
+    if (await page.locator('#modal [data-action="finish-walk"]').count()) { await page.click('#modal [data-action="finish-walk"]'); return; }
+    await closeCards();
+    await page.click('[data-action="stop-walk"]');
+    await page.click('#modal [data-action="finish-walk"]');
+  };
+  await check('van huis naar de start lopen: afstand tot de route, geen alarm', async () => {
+    const S = tricht.line[0];
+    await beginWalk([S[0] + 0.004, S[1] + 0.005]);
+    expect(/tot de route/.test(await page.textContent('.walk-top .big')), await page.textContent('.walk-top .big'));
+    for (let i = 9; i >= 0; i--) {
+      await setPos(context, page, [S[0] + 0.0004 * i, S[1] + 0.0005 * i]);
+      expect((await page.locator('.walk-alert').count()) === 0, 'alarm "van de route af" tijdens het aanlopen');
+    }
+    expect(/^Nog 4,[56] km/.test(await page.textContent('.walk-top .big')), await page.textContent('.walk-top .big'));
+    await shot(page, '20-aanlopen');
+    await leaveWalk();
+  });
+  await check('halverwege het rondje instappen: telt vanaf daar, aankomst waar ze begon', async () => {
+    const { out: first, total } = stepsAlong(tricht.line, 2000, 4600);
+    const { out: second } = stepsAlong(tricht.line, 0, 2000);
+    await beginWalk(first[0]);
+    expect(/^Nog 4,[56] km/.test(await page.textContent('.walk-top .big')), `na instappen: ${await page.textContent('.walk-top .big')}`);
+    let early = false;
+    for (const p of [...first.slice(1), ...second.slice(0, -4)]) {
+      await setPos(context, page, p); await closeCards();
+      if (await page.locator('#modal [data-action="finish-walk"]').count()) early = true;
+    }
+    expect(!early, 'valse "Je bent er!" bij het officiële startpunt');
+    for (const p of second.slice(-4)) await setPos(context, page, p);
+    await page.waitForSelector('#modal [data-action="finish-walk"]', { timeout: 3000 });
+    void total;
+    await leaveWalk();
+  });
+  await check('het rondje andersom lopen: melding, pijlen draaien om, afstand telt af, aankomst', async () => {
+    const rev = [...tricht.line].reverse();
+    const { out } = stepsAlong(rev, 0, 4700);
+    await beginWalk(out[0]);
+    let noted = false, finished = false, at600 = '';
+    for (const [i, p] of out.entries()) {
+      await setPos(context, page, p);
+      if (await page.locator('#modal [data-action="finish-walk"]').count()) { finished = true; break; }
+      await closeCards();
+      if (await page.locator('[data-action="close-flip-note"]').count()) {
+        if (!noted) await shot(page, '21-andersom');
+        noted = true;
+        await page.click('[data-action="close-flip-note"]');
+      }
+      if (i === 24) at600 = await page.textContent('.walk-top .big');
+    }
+    expect(noted, 'geen melding dat de route is omgedraaid');
+    expect(/^Nog [34],\d km/.test(at600), `na 600 m andersom staat er "${at600}"`);
+    expect(finished, `geen aankomst, stand: ${await page.textContent('.walk-top .big')}`);
+    await leaveWalk();
+  });
+
   await check('geen fouten in de browser (hoofdroute)', async () => expect(page.errors.length === 0, page.errors[0]));
   await context.close();
 
