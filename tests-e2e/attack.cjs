@@ -235,6 +235,19 @@ const clean = async (page, where) => { const f = await invariants(page); expect(
     await context.close();
   });
 
+  await check('knoppen uit de wandelmodus die nog een tik krijgen nadat de wandeling gestopt is', async () => {
+    const { context, page } = await open();
+    await page.goto(`${BASE}/index.html#/route/${tricht.id}`); await page.waitForSelector('[data-action="start-walk"]');
+    for (const action of ['mute-off', 'close-card', 'close-wake-note', 'close-flip-note', 'stop-walk', 'finish-walk', 'where']) {
+      await page.evaluate((a) => { const b = document.createElement('button'); b.dataset.action = a; document.querySelector('#content').append(b); b.click(); b.remove(); }, action);
+      await page.waitForTimeout(80);
+      const errs = page.errors.splice(0);
+      expect(errs.length === 0, `${action}: ${errs[0]}`);
+    }
+    await page.evaluate(() => { const m = document.querySelector('#modal'); if (!m.hidden) m.querySelector('[data-action]').click(); });
+    await context.close();
+  });
+
   // ---------- Willekeurig tikken ----------
   for (const device of ['iPhone 13', 'iPhone SE']) {
     await check(`${TAPS} willekeurige tikken, vegen en terugstappen op ${device}, ook tijdens een wandeling`, async () => {

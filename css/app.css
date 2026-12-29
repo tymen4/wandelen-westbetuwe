@@ -158,7 +158,7 @@ select {
   background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='10'%3E%3Cpath d='M1 1l7 7 7-7' fill='none' stroke='%231b1b1b' stroke-width='2.5'/%3E%3C/svg%3E") no-repeat right 16px center;
   border: 2px solid var(--line); border-radius: 14px; -webkit-appearance: none; appearance: none;
 }
-.chips { display: flex; gap: 10px; margin-bottom: 16px; }
+.chips { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
 .chip {
   flex: 1; min-height: 56px; padding: 4px 6px; font: inherit; font-weight: 600; line-height: 1.15;
   color: var(--ink); background: var(--card); border: 2px solid var(--line); border-radius: 14px;
@@ -246,3 +246,16 @@ a.link { display: inline-block; min-height: 44px; padding: 10px 14px 10px 0; fon
 
 /* Een naam zonder spaties (een lang webadres, een samengesteld woord) breekt af in plaats van het scherm breder te maken */
 body { overflow-wrap: anywhere; }
+
+/* Afstand kiezen: grote min- en plusknop met de afstand ertussen */
+.stepper { display: flex; align-items: stretch; gap: 12px; margin-bottom: 12px; }
+.stepper .step { flex: 0 0 68px; min-height: 68px; font-size: 2rem; font-weight: 700; border: 2px solid var(--line, #c9c9c9); border-radius: 14px; background: #fff; color: inherit; }
+.stepper .step:disabled { opacity: 0.35; }
+.stepper .step-value { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 14px; background: #f2f5ee; }
+.stepper .step-value strong { font-size: 1.9rem; line-height: 1.1; }
+.stepper .step-value small { font-size: 1rem; }
+.chip.wide { flex: 1 1 45%; text-align: left; }
+
+/* Het feitje bij een punt */
+.fact { margin: 0 0 14px; padding: 12px 14px; border-radius: 14px; background: #f2f5ee; border-left: 6px solid var(--green); }
+.fact p { margin: 4px 0 2px; }

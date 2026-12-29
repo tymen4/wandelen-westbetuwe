@@ -205,6 +205,9 @@ def main():
     routes, rejected = build_routes(osm, ring, places)
     wiki = load("wiki") if (CACHE / "wiki.json").exists() else {}
     pois = build_pois(load("pois"), load("rce"), ring, wiki, BUFFER_M)
+    from facts import add_facts, load_inputs
+    fact_stats = add_facts(pois, *load_inputs())
+    print("feitjes:", fact_stats)
     today = date.today().isoformat()
     write("routes.json", {
         "generated": today,

@@ -460,32 +460,100 @@ async function audit(page, view) {
     const start = await page.evaluate(() => window.__wwb.state.proposals[0].line[0]);
     expect(Math.abs(start[0] - tricht.line[0][0]) < 0.002 && Math.abs(start[1] - tricht.line[0][1]) < 0.003, `start ${start}`);
   });
-  await check('rondje maken zonder internet: duidelijke melding', async () => {
+  await check('rondje maken zonder internet: werkt gewoon, zonder één verzoek naar buiten', async () => {
+    let outside = 0;
+    await context.route(/brouter\.de/, (r) => { outside++; r.abort(); });
     await page.goto('about:blank');
     await page.goto(BASE + '/index.html#/maak');
     await page.waitForSelector('#make-from');
     await page.evaluate(() => navigator.serviceWorker.ready);
+    // Het padennetwerk moet al bewaard zijn door de service worker
+    await page.waitForFunction(async () => Boolean(await caches.match('data/network.json')), null, { timeout: 30000 });
     await context.setOffline(true);
     await page.selectOption('#make-from', 'Beesd');
     await page.click('[data-action="make-go"]');
-    await page.waitForSelector('#make-status .notice', { timeout: 40000 });
-    expect((await page.textContent('#make-status')).includes('geen internet'), await page.textContent('#make-status'));
+    await page.waitForSelector('[data-action="open-proposal"]', { timeout: 30000 });
+    expect((await page.locator('#content .card').count()) >= 2, 'minder dan twee voorstellen');
+    expect(outside === 0, `${outside} verzoeken aan de rekenserver`);
     const gap = await page.evaluate(() => document.querySelector('.topbar .back').getBoundingClientRect().top - document.querySelector('#offline').getBoundingClientRect().bottom);
     expect(gap >= 0, `balk "geen internet" dekt de terugknop ${Math.round(-gap)} px af`);
     await shot(page, '16-maak-offline');
     await context.setOffline(false);
+    await context.unroute(/brouter\.de/);
   });
-  await check('rondje maken terwijl de rekenserver weigert: duidelijke melding', async () => {
-    await context.route(/brouter\.de/, (r) => r.fulfill({ status: 429, body: 'Please, retry later!' }));
+  await check('afstand met plus en min, voorkeuren aan en uit, en "Andere rondjes"', async () => {
     await page.goto('about:blank');
     await page.goto(BASE + '/index.html#/maak');
     await page.waitForSelector('#make-from');
-    await page.selectOption('#make-from', 'Beesd');
+    await page.selectOption('#make-from', 'Tricht');
+    await page.click('[data-km="5"]');
+    await page.click('[data-action="make-step"][data-d="1"]');
+    await page.click('[data-action="make-step"][data-d="1"]');
+    expect((await page.textContent('.step-value strong')) === '7 km', await page.textContent('.step-value strong'));
+    for (let i = 0; i < 30; i++) await page.click('[data-action="make-step"][data-d="-1"]', { force: true });
+    expect((await page.textContent('.step-value strong')) === '1 km', 'min gaat onder 1 km');
+    expect(await page.isDisabled('[data-action="make-step"][data-d="-1"]'), 'minknop niet uit bij 1 km');
+    for (let i = 0; i < 40; i++) await page.click('[data-action="make-step"][data-d="1"]', { force: true });
+    expect((await page.textContent('.step-value strong')) === '25 km', 'plus gaat boven 25 km');
+    await page.click('[data-km="8"]');
+    await page.click('[data-key="eten"]');
+    await page.click('[data-key="zien"]');
+    await page.click('[data-key="zien"]');
+    expect((await page.getAttribute('[data-key="eten"]', 'aria-pressed')) === 'true', 'voorkeur eten niet aan');
+    expect((await page.getAttribute('[data-key="zien"]', 'aria-pressed')) === 'false', 'voorkeur zien niet uit');
+    expect((await page.inputValue('#make-from')) === 'Tricht', 'plaats is teruggesprongen');
+    await shot(page, '17-maak-keuzes');
+    await page.click('[data-action="make-go"]');
+    await page.waitForSelector('[data-action="open-proposal"]', { timeout: 30000 });
+    const first = await page.locator('#content .card').allInnerTexts();
+    expect(first.every((t) => /uit je keuze/.test(t)), 'voorstel zegt niet hoeveel punten uit de keuze');
+    for (const t of first) { const km = parseFloat(t.match(/([\d,]+) km/)[1].replace(',', '.')); expect(km >= 6.4 && km <= 9.6, `voorstel van ${km} km bij 8 km gevraagd`); }
+    await page.click('[data-action="make-more"]');
+    await page.waitForFunction((before) => JSON.stringify([...document.querySelectorAll('#content .card')].map((c) => c.innerText)) !== before, JSON.stringify(first), { timeout: 20000 });
+    await shot(page, '18-voorstellen');
+    await page.click('[data-action="make"]');
+    await page.waitForSelector('#make-from');
+    // Terug op het beginstand voor de volgende keer
+    await page.click('[data-key="eten"]');
+    await page.click('[data-km="5"]');
+  });
+  await check('rondje maken buiten West Betuwe terwijl de rekenserver weigert: duidelijke melding', async () => {
+    await context.route(/brouter\.de/, (r) => r.fulfill({ status: 429, body: 'Please, retry later!' }));
+    await context.setGeolocation({ latitude: 52.37, longitude: 4.9, accuracy: 10 });
+    await page.goto('about:blank');
+    await page.goto(BASE + '/index.html#/maak');
+    await page.waitForSelector('#make-from');
+    await page.selectOption('#make-from', 'Vanaf hier');
     await page.click('[data-action="make-go"]');
     await page.waitForSelector('#make-status .notice', { timeout: 40000 });
     expect((await page.textContent('#make-status')).includes('rekenserver'), await page.textContent('#make-status'));
-    await shot(page, '17-maak-server');
     await context.unroute(/brouter\.de/);
+  });
+  await check('feitje bij een punt: tekst, bron en link, en geen feitje waar geen bron is', async () => {
+    await page.goto('about:blank');
+    await page.goto(BASE + '/index.html#/route/osm-11915778');
+    await page.waitForSelector('.poi-row');
+    const ids = await page.locator('.poi-row').evaluateAll((els) => els.map((e) => e.dataset.id));
+    const pois = JSON.parse(require('fs').readFileSync(require('path').join(__dirname, '..', 'data', 'pois.json'), 'utf8')).pois;
+    const withFact = ids.find((id) => pois.find((p) => p.id === id && p.fact));
+    const without = ids.find((id) => pois.find((p) => p.id === id && !p.fact));
+    expect(withFact, 'geen punt met feitje langs Rondje Tricht');
+    await page.click(`.poi-row[data-id="${withFact}"]`);
+    await page.waitForSelector('#modal .fact');
+    const poi = pois.find((p) => p.id === withFact);
+    expect((await page.textContent('#modal .fact p')) === poi.fact, 'feitje wijkt af van de data');
+    expect((await page.getAttribute('#modal .fact a', 'href')) === poi.factUrl, 'bronlink ontbreekt');
+    expect(/Bron: (Wikipedia|Rijksmonumentenregister)/.test(await page.textContent('#modal .fact a')), 'bron niet genoemd');
+    const box = await page.locator('#modal .fact a').boundingBox();
+    expect(box.height >= 44, `bronlink ${Math.round(box.height)} px hoog`);
+    await shot(page, '19-feitje');
+    await page.click('[data-action="close-modal"]');
+    if (without) {
+      await page.click(`.poi-row[data-id="${without}"]`);
+      await page.waitForSelector('#modal .box');
+      expect((await page.locator('#modal .fact').count()) === 0, 'feitje getoond zonder bron');
+      await page.click('[data-action="close-modal"]');
+    }
   });
   await check('geen fouten in de browser (rondje maken)', async () => expect(page.errors.length === 0, page.errors[0]));
   await context.close();

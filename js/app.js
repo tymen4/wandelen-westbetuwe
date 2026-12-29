@@ -3,6 +3,8 @@
 import { formatDuration, formatKm, haversine, minutesFor, pointAt, poisAlongLine, prepareLine, SILENT } from './geo.js';
 import { createWalk, muteOffRoute, nextPoi, snapshot, update as updateWalk } from './walk.js';
 import { generateLoops } from './generator.js';
+import { decodeNetwork } from './network.js';
+import { generateLocalLoops } from './loops.js';
 import * as store from './store.js';
 
 const L = window.L;
@@ -447,11 +449,15 @@ function hoursText(raw) {
 function poiBody(poi) {
   const [, label] = POI[poi.cat];
   const parts = [];
-  if (poi.text) parts.push(`<p>${esc(poi.text)}</p>`);
+  if (typeof poi.fact === 'string' && poi.fact) {
+    const by = poi.factBy === 'wikipedia' ? 'Bron: Wikipedia (CC BY-SA)' : 'Bron: Rijksmonumentenregister';
+    parts.push(`<div class="fact"><strong>Wist je dit?</strong><p>${esc(poi.fact)}</p>${
+      safeUrl(poi.factUrl) ? `<a class="link" href="${esc(poi.factUrl)}" target="_blank" rel="noopener">${by}</a>` : ''}</div>`);
+  } else if (poi.text) parts.push(`<p>${esc(poi.text)}</p>`);
   if (poi.hours) parts.push(`<p><strong>Open:</strong> ${esc(hoursText(poi.hours))}<br><small>Volgens OpenStreetMap, kan verouderd zijn.</small></p>`);
   if (safeUrl(poi.textSource)) parts.push(`<p><a class="link" href="${esc(poi.textSource)}" target="_blank" rel="noopener">Tekst: Wikipedia (CC BY-SA)</a></p>`);
-  if (safeUrl(poi.url)) parts.push(`<p><a class="link" href="${esc(poi.url)}" target="_blank" rel="noopener">${poi.cat === 'monument' ? 'Bekijk in het monumentenregister' : 'Website'}</a></p>`);
-  if (safeUrl(poi.monument)) parts.push(`<p><a class="link" href="${esc(poi.monument)}" target="_blank" rel="noopener">Rijksmonument: bekijk in het register</a></p>`);
+  if (safeUrl(poi.url) && poi.url !== poi.factUrl) parts.push(`<p><a class="link" href="${esc(poi.url)}" target="_blank" rel="noopener">${poi.cat === 'monument' ? 'Bekijk in het monumentenregister' : 'Website'}</a></p>`);
+  if (safeUrl(poi.monument) && poi.monument !== poi.factUrl) parts.push(`<p><a class="link" href="${esc(poi.monument)}" target="_blank" rel="noopener">Rijksmonument: bekijk in het register</a></p>`);
   return { label, html: parts.join('') };
 }
 
@@ -483,25 +489,115 @@ function closeModal() {
 
 // ---------- Zelf een rondje maken ----------
 
+// Waar een rondje langs mag gaan: de keuze op het scherm, en de soorten punten die erbij horen
+const ALONG = {
+  eten: ['☕', 'Eten en drinken', ['eten', 'boerderijwinkel']],
+  zien: ['🏰', 'Iets te zien', ['molen', 'kasteel', 'fort', 'kerk']],
+  rust: ['🪑', 'Bankjes', ['bank', 'picknick']],
+  natuur: ['🔭', 'Uitzicht en vogels', ['uitzicht', 'vogelhut']],
+};
+const MAKE_MIN_KM = 1, MAKE_MAX_KM = 25;
+
+function makeKm() {
+  const v = Math.round(Number(store.prefs.get('makeKm', 5)));
+  return Number.isFinite(v) ? Math.min(MAKE_MAX_KM, Math.max(MAKE_MIN_KM, v)) : 5;
+}
+
+function makeAlong() {
+  const v = store.prefs.get('makeAlong', []);
+  return Array.isArray(v) ? v.filter((k) => Object.hasOwn(ALONG, k)) : [];
+}
+
 function renderMake() {
   setView('maak', { title: 'Maak zelf een rondje', back: '#/routes' });
   const from = store.prefs.get('makeFrom', 'Vanaf hier');
-  const target = store.prefs.get('makeKm', 5);
+  const target = makeKm();
+  const along = makeAlong();
+  const unpaved = store.prefs.get('makeUnpaved', false) === true;
   const options = ['Vanaf hier', ...state.places.map((p) => p.name)]
     .map((n) => `<option${n === from ? ' selected' : ''}>${esc(n)}</option>`).join('');
-  const chip = (v) => `<button class="chip" data-action="make-km" data-km="${v}" aria-pressed="${target === v}">${v} km<small>${formatDuration(minutesFor(v * 1000))}</small></button>`;
+  const chip = (v) => `<button class="chip" data-action="make-km" data-km="${v}" aria-pressed="${target === v}">${v} km</button>`;
+  const alongChip = ([key, [icon, label]]) => `<button class="chip wide" data-action="make-along" data-key="${key}" aria-pressed="${along.includes(key)}">${icon} ${label}</button>`;
   $('#content').innerHTML = `
-    ${navigator.onLine ? '' : '<div class="notice warn">Een rondje maken heeft internet nodig. De vaste routes werken wel zonder.</div>'}
     <label class="field"><span>Vanaf waar?</span><select id="make-from">${options}</select></label>
     <div class="field"><span>Hoe ver?</span>
-      <div class="chips" role="group" aria-label="Afstand">${[3, 5, 8, 10].map(chip).join('')}</div></div>
+      <div class="stepper">
+        <button class="step" data-action="make-step" data-d="-1" aria-label="Eén kilometer korter"${target <= MAKE_MIN_KM ? ' disabled' : ''}>−</button>
+        <div class="step-value" aria-live="polite"><strong>${target} km</strong><small>c. ${formatDuration(minutesFor(target * 1000))}</small></div>
+        <button class="step" data-action="make-step" data-d="1" aria-label="Eén kilometer verder"${target >= MAKE_MAX_KM ? ' disabled' : ''}>+</button>
+      </div>
+      <div class="chips" role="group" aria-label="Afstand">${[3, 5, 8, 10, 15].map(chip).join('')}</div></div>
+    <div class="field"><span>Waarlangs? Kies wat je wilt, of niets.</span>
+      <div class="chips" role="group" aria-label="Waarlangs">${Object.entries(ALONG).map(alongChip).join('')}
+      <button class="chip wide" data-action="make-unpaved" aria-pressed="${unpaved}">🌾 Liefst onverhard</button></div></div>
     <button class="btn primary" data-action="make-go"${state.making ? ' disabled' : ''}>Maak rondjes</button>
     <p id="make-status" class="count" style="margin-top:14px" aria-live="polite">${state.making ? '<div class="spinner"></div>Rondjes zoeken…' : ''}</p>`;
 }
 
+// Het padennetwerk is 2,4 MB: pas ophalen als iemand een rondje wil maken, en dan bewaren
+let networkPromise = null;
+function loadNetwork() {
+  if (!networkPromise) {
+    networkPromise = fetch('data/network.json')
+      .then((r) => { if (!r.ok) throw new Error('netwerk'); return r.json(); })
+      .then(decodeNetwork)
+      .catch(() => { networkPromise = null; throw new Error('netwerk'); });
+  }
+  return networkPromise;
+}
+
+// Zoekt rondjes vanaf `start`. Eerst op het eigen netwerk; ligt de start daarbuiten, dan via de rekenserver.
+async function findLoops(start, onStatus) {
+  const targetM = makeKm() * 1000;
+  const library = state.routes.map((r) => prepFor(r));
+  const prefer = makeAlong().flatMap((k) => ALONG[k][2]);
+  let net = null;
+  try { net = await loadNetwork(); } catch { /* dan de rekenserver */ }
+  if (net) {
+    try {
+      return await generateLocalLoops(net, start, targetM, state.pois, library,
+        { prefer, unpaved: store.prefs.get('makeUnpaved', false) === true, seed: state.makeSeed || 0 });
+    } catch (err) {
+      if (!err || err.message !== 'buiten') throw err;
+    }
+  }
+  if (!navigator.onLine) throw new Error(net ? 'buiten' : 'netwerk');
+  onStatus('<div class="spinner"></div>Deze plek ligt buiten West Betuwe. Rondjes zoeken via internet, dit duurt ongeveer een halve minuut.');
+  return generateLoops(start, targetM, state.pois, library, (done, total) => {
+    onStatus(`<div class="spinner"></div>Rondjes zoeken: ${done} van ${total} richtingen bekeken.`);
+  });
+}
+
+function setProposals(picked, fromName) {
+  const where = fromName === 'Vanaf hier' ? 'vanaf hier' : `vanaf ${fromName}`;
+  const prefer = new Set(makeAlong().flatMap((k) => ALONG[k][2]));
+  state.proposals = picked.map((c, i) => ({
+    id: `voorstel-${i + 1}`,
+    name: `Voorstel ${i + 1}`,
+    saveName: `Rondje ${String(Math.round(c.meters / 100) / 10).replace('.', ',')} km ${where}`,
+    km: Math.round(c.meters / 100) / 10,
+    minutes: Math.round(minutesFor(c.meters) / 5) * 5,
+    loop: true, start: c.line[0], place: fromName === 'Vanaf hier' ? '' : fromName,
+    line: c.line, kind: 'voorstel', poiCount: c.poiCount, repeat: c.repeat,
+    unpaved: Number.isFinite(c.unpaved) ? c.unpaved : null,
+    preferCount: prefer.size && Number.isFinite(c.preferCount) ? c.preferCount : null,
+  }));
+  for (const key of [...state.preps.keys()]) if (key.startsWith('voorstel')) { state.preps.delete(key); state.along.delete(key); }
+  state.selectedProposal = 0;
+}
+
+function makeErrorText(err) {
+  if (err && err.geo) return locationHelp(err.geo);
+  const code = err && err.message;
+  if (code === 'geen-rondje') return 'Hier is geen goed rondje van deze lengte te vinden. Kies een andere afstand of een andere plek.';
+  if (code === 'netwerk') return 'De paden konden niet geladen worden. Controleer de internetverbinding en probeer het opnieuw.';
+  if (code === 'buiten') return 'Deze plek ligt buiten West Betuwe. Daar kan de app alleen met internet een rondje maken.';
+  if (code === 'traag') return 'De rekenserver voor rondjes is nu te druk. Probeer het over een paar minuten opnieuw, of kies een vaste route.';
+  return 'De rekenserver voor rondjes is nu niet bereikbaar. Probeer het over een paar minuten opnieuw. De vaste routes werken wel.';
+}
+
 async function makeLoops() {
   const fromName = $('#make-from').value;
-  const targetKm = store.prefs.get('makeKm', 5);
   store.prefs.set('makeFrom', fromName);
   // Het scherm kan tijdens het zoeken opnieuw getekend worden (tik op een afstand): zoek de elementen steeds op
   const setStatus = (html) => { const el = $('#make-status'); if (el) el.innerHTML = html; };
@@ -518,39 +614,33 @@ async function makeLoops() {
       if (!p) throw new Error('geen-rondje');
       start = [p.lat, p.lng];
     }
-    setStatus('<div class="spinner"></div>Rondjes zoeken. Dit duurt ongeveer een halve minuut.');
-    const library = state.routes.map((r) => prepFor(r));
-    const picked = await generateLoops(start, targetKm * 1000, state.pois, library, (done, total) => {
-      setStatus(`<div class="spinner"></div>Rondjes zoeken: ${done} van ${total} richtingen bekeken.`);
-    });
-    const where = fromName === 'Vanaf hier' ? 'vanaf hier' : `vanaf ${fromName}`;
-    state.proposals = picked.map((c, i) => ({
-      id: `voorstel-${i + 1}`,
-      name: `Voorstel ${i + 1}`,
-      saveName: `Rondje ${String(Math.round(c.meters / 100) / 10).replace('.', ',')} km ${where}`,
-      km: Math.round(c.meters / 100) / 10,
-      minutes: Math.round(minutesFor(c.meters) / 5) * 5,
-      loop: true, start: c.line[0], place: fromName === 'Vanaf hier' ? '' : fromName,
-      line: c.line, kind: 'voorstel', poiCount: c.poiCount, repeat: c.repeat,
-    }));
-    for (const key of [...state.preps.keys()]) if (key.startsWith('voorstel')) { state.preps.delete(key); state.along.delete(key); }
-    state.selectedProposal = 0;
+    setStatus('<div class="spinner"></div>Rondjes zoeken…');
+    state.makeSeed = 0;
+    const picked = await findLoops(start, setStatus);
+    state.lastMake = { start, fromName };
+    setProposals(picked, fromName);
     setBusy(false);
     if (document.body.dataset.view === 'maak') go('#/voorstellen');
   } catch (err) {
     setBusy(false);
     if (document.body.dataset.view !== 'maak') return;
-    const text = err && err.geo
-      ? locationHelp(err.geo)
-      : !navigator.onLine
-        ? 'Er is geen internet. Een rondje maken lukt nu niet. De vaste routes werken wel.'
-        : err && err.message === 'geen-rondje'
-          ? 'Hier is geen goed rondje van deze lengte te vinden. Kies een andere afstand of een andere plek.'
-          : err && err.message === 'traag'
-            ? 'De rekenserver voor rondjes is nu te druk. Probeer het over een paar minuten opnieuw, of kies een vaste route.'
-          : 'De rekenserver voor rondjes is nu niet bereikbaar. Probeer het over een paar minuten opnieuw. De vaste routes werken wel.';
-    setStatus(`<div class="notice warn">${text}</div>`);
+    setStatus(`<div class="notice warn">${makeErrorText(err)}</div>`);
   }
+}
+
+// "Andere rondjes": dezelfde wensen, een andere ronde
+async function makeMore() {
+  if (state.making || !state.lastMake) return go('#/maak');
+  state.making = true;
+  const btn = document.querySelector('[data-action="make-more"]');
+  if (btn) { btn.disabled = true; btn.textContent = 'Zoeken…'; }
+  state.makeSeed = (state.makeSeed || 0) + 1;
+  try {
+    const picked = await findLoops(state.lastMake.start, () => {});
+    setProposals(picked, state.lastMake.fromName);
+  } catch { /* de vorige voorstellen blijven staan */ }
+  state.making = false;
+  if (document.body.dataset.view === 'voorstellen') renderProposals();
 }
 
 function currentPosition() {
@@ -588,10 +678,16 @@ function renderProposals() {
     <button class="card${i === state.selectedProposal ? ' selected' : ''}" data-action="pick-proposal" data-i="${i}" style="border-left:10px solid ${PROPOSAL_COLORS[i]}">
       <h3>${esc(p.name)}</h3>
       <div class="facts">${km(p.km)} · ${formatDuration(p.minutes)}</div>
-      <div class="where">${p.poiCount} punt${p.poiCount === 1 ? '' : 'en'} onderweg${p.repeat > 0.15 ? ` · ${Math.round(p.repeat * 100)}% heen en terug over hetzelfde pad` : ''}</div>
+      <div class="where">${[
+        `${p.poiCount} punt${p.poiCount === 1 ? '' : 'en'} onderweg`,
+        p.preferCount !== null && p.preferCount !== undefined ? `${p.preferCount} uit je keuze` : '',
+        p.unpaved >= 0.15 ? `${Math.round(p.unpaved * 100)}% onverhard` : '',
+        p.repeat > 0.15 ? `${Math.round(p.repeat * 100)}% heen en terug over hetzelfde pad` : '',
+      ].filter(Boolean).join(' · ')}</div>
     </button>`).join('') + `
     <button class="btn primary" data-action="open-proposal">Bekijk ${esc(state.proposals[state.selectedProposal].name)}</button>
-    <button class="btn plain" data-action="make" style="margin-top:12px">Andere rondjes maken</button>`;
+    <button class="btn" data-action="make-more" style="margin-top:12px">Andere rondjes</button>
+    <button class="btn plain" data-action="make" style="margin-top:12px">Andere afstand of plek</button>`;
 }
 
 // ---------- Wandelmodus ----------
@@ -785,6 +881,15 @@ const actions = {
   },
   make: () => go('#/maak'),
   'make-km': (el) => { store.prefs.set('makeKm', Number(el.dataset.km)); store.prefs.set('makeFrom', $('#make-from').value); renderMake(); },
+  'make-step': (el) => { store.prefs.set('makeKm', Math.min(MAKE_MAX_KM, Math.max(MAKE_MIN_KM, makeKm() + Number(el.dataset.d)))); store.prefs.set('makeFrom', $('#make-from').value); renderMake(); },
+  'make-along': (el) => {
+    const now = makeAlong();
+    store.prefs.set('makeAlong', now.includes(el.dataset.key) ? now.filter((k) => k !== el.dataset.key) : [...now, el.dataset.key]);
+    store.prefs.set('makeFrom', $('#make-from').value);
+    renderMake();
+  },
+  'make-unpaved': () => { store.prefs.set('makeUnpaved', store.prefs.get('makeUnpaved', false) !== true); store.prefs.set('makeFrom', $('#make-from').value); renderMake(); },
+  'make-more': () => makeMore(),
   'make-go': () => makeLoops(),
   'pick-proposal': (el) => { state.selectedProposal = Number(el.dataset.i); renderProposals(); },
   'open-proposal': () => go(`#/route/${state.proposals[state.selectedProposal].id}`),
@@ -864,10 +969,11 @@ const actions = {
     if (state.me) map.setView(state.me, Math.max(map.getZoom(), 17));
     else fitRoute(walk.state.prep.line);
   },
-  'mute-off': () => { muteOffRoute(walk.state); paintWalk(); },
-  'close-card': () => { walk.cards.shift(); paintWalk(); },
-  'close-wake-note': () => { walk.wakeNoteClosed = true; paintWalk(); },
-  'close-flip-note': () => { walk.flipNote = false; paintWalk(); },
+  // Een tik kan nog aankomen nadat de wandeling gestopt is: dan is er niets te doen
+  'mute-off': () => { if (!walk) return; muteOffRoute(walk.state); paintWalk(); },
+  'close-card': () => { if (!walk) return; walk.cards.shift(); paintWalk(); },
+  'close-wake-note': () => { if (!walk) return; walk.wakeNoteClosed = true; paintWalk(); },
+  'close-flip-note': () => { if (!walk) return; walk.flipNote = false; paintWalk(); },
   locate: () => {
     startWatching((err) => showModal(`<h2>Locatie</h2><p>${locationHelp(err)}</p><button class="btn primary" data-action="close-modal">Sluiten</button>`));
     if (state.me) map.setView(state.me, 15);

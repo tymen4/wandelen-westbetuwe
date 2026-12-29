@@ -232,6 +232,16 @@ Een eigen padennetwerk in de app (bouwwijze A) blijft de vervolgstap als de voor
 
 Toegevoegd na de tests: één zoekactie duurt hooguit 60 seconden en loopt tegelijk in hooguit twee richtingen. De app onderscheidt drie uitkomsten zonder voorstel: de server is onbereikbaar, de server is te traag, of op deze plek is geen rondje te maken (ook als er geen pad in de buurt ligt).
 
+### Eigen padennetwerk (besluit van 29 december, na de tests met brouter.de)
+
+De rondjes worden nu in de app zelf gemaakt, zonder server. `data/network.json` bevat 4.753 km weg en pad in en rond de gemeente (2,4 MB, uit OpenStreetMap). De app zoekt per richting een driehoek start, A, B, start met een kortste-pad-zoeker, maakt gelopen stukken duur zodat de terugweg een andere kant kiest, en stelt de grootte bij tot de lengte klopt. Doodlopende uitstapjes worden weggehaald. De beste drie voorstellen die onderling verschillen blijven over.
+
+Keuzes op het scherm: afstand van 1 tot 25 km (plus en min, en vaste knoppen), waarlangs (eten en drinken, iets te zien, bankjes, uitzicht en vogels) en liefst onverhard. "Andere rondjes" geeft met dezelfde wensen andere voorstellen. Ligt de start buiten het netwerk, dan valt de app terug op BRouter.
+
+### Feitjes
+
+Een POI toont onder "Wist je dit?" een korte tekst uit Wikipedia of het rijksmonumentenregister, letterlijk overgenomen en met bronlink. Zie `build-data/README.md`.
+
 ## Offline
 
 - Een service worker bewaart bij het eerste bezoek de app zelf, de bibliotheken en alle bestanden in `data/`.

@@ -36,7 +36,7 @@ node tests-e2e/walk-all.cjs http://localhost:8765  # alle 79 routes van start to
 node tests-e2e/attack.cjs http://localhost:8765    # vijandige data, kapotte adressen, laadfouten, onzin van de GPS, 1.500 willekeurige tikken
 ```
 
-De laatste twee gebruiken internet: `journey.cjs` vraagt echte rondjes op bij BRouter.
+Rondjes worden in de app zelf gemaakt, op het padennetwerk in `data/network.json`. Alleen voor een start buiten West Betuwe gaat de app naar BRouter; de tests bootsen die server na.
 
 ## Data verversen
 
@@ -44,4 +44,4 @@ Zie `build-data/README.md`.
 
 ## Bronnen
 
-Routes en punten: © OpenStreetMap-bijdragers (ODbL). Rijksmonumenten: Rijksdienst voor het Cultureel Erfgoed (CC BY 4.0). Kaart en luchtfoto: Kadaster / PDOK (CC BY 4.0). Rondjes op maat: BRouter.
+Routes en punten: © OpenStreetMap-bijdragers (ODbL). Rijksmonumenten: Rijksdienst voor het Cultureel Erfgoed (CC BY 4.0). Feitjes bij punten: Wikipedia (CC BY-SA 4.0) en het rijksmonumentenregister. Kaart en luchtfoto: Kadaster / PDOK (CC BY 4.0). Padennetwerk voor rondjes op maat: © OpenStreetMap-bijdragers (ODbL); buiten West Betuwe via BRouter.
