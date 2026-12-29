@@ -1,0 +1,69 @@
+// Service worker: de app, de bibliotheken en de routedata staan op het toestel en werken zonder internet.
+// Kaarttegels worden bewaard zodra ze bekeken zijn. Er wordt niets vooraf gedownload.
+
+const VERSION = 'v1';
+const SHELL = `wwb-shell-${VERSION}`;
+const TILES = 'wwb-tiles-v1';
+const MAX_TILES = 1500;
+
+const FILES = [
+  './', 'index.html', 'manifest.webmanifest',
+  'css/app.css',
+  'js/app.js', 'js/geo.js', 'js/walk.js', 'js/score.js', 'js/generator.js', 'js/store.js',
+  'vendor/leaflet.js', 'vendor/leaflet.css',
+  'data/routes.json', 'data/pois.json', 'data/places.json',
+  'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(SHELL).then((cache) => cache.addAll(FILES)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('wwb-shell-') && k !== SHELL).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
+  );
+});
+
+async function trimTiles() {
+  const cache = await caches.open(TILES);
+  const keys = await cache.keys();
+  // Oudste eerst weg
+  for (const key of keys.slice(0, Math.max(0, keys.length - MAX_TILES))) await cache.delete(key);
+}
+
+async function tile(request) {
+  const cache = await caches.open(TILES);
+  const hit = await cache.match(request);
+  if (hit) return hit;
+  const res = await fetch(request);
+  if (res.ok) {
+    cache.put(request, res.clone());
+    if (Math.random() < 0.02) trimTiles();
+  }
+  return res;
+}
+
+// Eigen bestanden: eerst van het toestel, op de achtergrond verversen voor de volgende keer.
+async function shell(request) {
+  const cache = await caches.open(SHELL);
+  const hit = await cache.match(request, { ignoreSearch: true });
+  const fresh = fetch(request).then((res) => {
+    if (res.ok) cache.put(request, res.clone());
+    return res;
+  }).catch(() => null);
+  return hit || (await fresh) || new Response('Geen verbinding', { status: 503 });
+}
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.hostname === 'service.pdok.nl') {
+    event.respondWith(tile(request));
+  } else if (url.origin === self.location.origin) {
+    event.respondWith(shell(request));
+  }
+});

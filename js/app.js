@@ -1,0 +1,873 @@
+// Wandelen in West Betuwe: schermen, kaart en wandelmodus.
+
+import { formatDuration, formatKm, haversine, minutesFor, pointAt, poisAlongLine, prepareLine, SILENT } from './geo.js';
+import { createWalk, muteOffRoute, snapshot, update as updateWalk } from './walk.js';
+import { generateLoops } from './generator.js';
+import * as store from './store.js';
+
+const L = window.L;
+const $ = (sel) => document.querySelector(sel);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const km = (v) => `${String(v).replace('.', ',')} km`;
+
+const POI = {
+  bank: ['🪑', 'Bankje'], picknick: ['🧺', 'Picknickplek'], toilet: ['🚻', 'Toilet'], water: ['🚰', 'Drinkwater'],
+  eten: ['☕', 'Eten en drinken'], boerderijwinkel: ['🍎', 'Boerderijwinkel'], uitzicht: ['🔭', 'Uitzichtpunt'],
+  vogelhut: ['🐦', 'Vogelkijkhut'], molen: ['🌬️', 'Molen'], kasteel: ['🏰', 'Kasteel'], fort: ['🛡️', 'Fort'],
+  kerk: ['⛪', 'Kerk'], veer: ['⛴️', 'Voetveer'], monument: ['🏛️', 'Rijksmonument'],
+};
+const LENGTHS = { kort: [0, 5], middel: [5, 10], lang: [10, 999] };
+const HOME = [51.881, 5.286]; // Geldermalsen
+const IS_IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IS_STANDALONE = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+const state = {
+  routes: [], pois: [], places: [], attribution: '',
+  preps: new Map(), along: new Map(),
+  proposals: [], proposalMeta: null, selectedProposal: 0,
+  place: store.prefs.get('place', 'Geldermalsen'),
+  length: store.prefs.get('length', ''),
+  me: null, meAccuracy: null,
+  backTo: '#/routes',
+  reversed: false,
+};
+
+let map, baseBrt, baseLucht, overviewLayer, routeLayer, poiLayer, meMarker, meCircle;
+let watchId = null;
+let walk = null;          // { route, state, follow, wakeLock, lastSave, gotFix }
+let audioCtx = null;
+
+// ---------- Data ----------
+
+async function loadData() {
+  const [routes, pois, places] = await Promise.all(
+    ['routes', 'pois', 'places'].map((n) => fetch(`data/${n}.json`).then((r) => {
+      if (!r.ok) throw new Error(n);
+      return r.json();
+    })),
+  );
+  state.routes = routes.routes;
+  state.attribution = routes.attribution;
+  state.pois = pois.pois;
+  state.places = places.places.filter((p) => p.inside && p.kind !== 'hamlet');
+  if (!state.places.some((p) => p.name === state.place) && state.place !== 'Bij mij') state.place = 'Geldermalsen';
+}
+
+function allRoutes() {
+  return [...state.routes, ...store.ownRoutes(), ...state.proposals];
+}
+
+function findRoute(id) {
+  const active = store.activeWalk();
+  return allRoutes().find((r) => r.id === id) || (active && active.route.id === id ? active.route : null);
+}
+
+function prepFor(route, reversed = false) {
+  const key = route.id + (reversed ? ':r' : '');
+  if (!state.preps.has(key)) {
+    state.preps.set(key, prepareLine(reversed ? [...route.line].reverse() : route.line));
+  }
+  return state.preps.get(key);
+}
+
+function alongFor(route, reversed = false) {
+  const key = route.id + (reversed ? ':r' : '');
+  if (!state.along.has(key)) state.along.set(key, poisAlongLine(prepFor(route, reversed), state.pois));
+  return state.along.get(key);
+}
+
+function origin() {
+  if (state.place === 'Bij mij' && state.me) return state.me;
+  const p = state.places.find((x) => x.name === state.place);
+  return p ? [p.lat, p.lng] : HOME;
+}
+
+function facts(route) {
+  const shape = route.loop ? 'rondje' : 'heen, niet terug';
+  return `${km(route.km)} · ${formatDuration(route.minutes)} · ${shape}`;
+}
+
+function iconCounts(route) {
+  const counts = {};
+  for (const { poi } of alongFor(route)) {
+    if (poi.cat === 'monument') continue;
+    counts[poi.cat] = (counts[poi.cat] || 0) + 1;
+  }
+  const order = ['eten', 'boerderijwinkel', 'bank', 'picknick', 'kerk', 'molen', 'kasteel', 'fort', 'uitzicht', 'vogelhut', 'veer', 'toilet', 'water'];
+  return order.filter((c) => counts[c]).map((c) => `<span title="${POI[c][1]}">${POI[c][0]} ${counts[c]}</span>`).join('');
+}
+
+// ---------- Kaart ----------
+
+function initMap() {
+  map = L.map('map', { zoomControl: true, attributionControl: true, zoomSnap: 0.5 }).setView(HOME, 13);
+  baseBrt = L.tileLayer('https://service.pdok.nl/brt/achtergrondkaart/wmts/v2_0/standaard/EPSG:3857/{z}/{x}/{y}.png', {
+    minZoom: 9, maxZoom: 19, attribution: 'Kaart: <a href="https://www.kadaster.nl">Kadaster</a> (CC BY 4.0)',
+  }).addTo(map);
+  baseLucht = L.tileLayer('https://service.pdok.nl/hwh/luchtfotorgb/wmts/v1_0/Actueel_orthoHR/EPSG:3857/{z}/{x}/{y}.jpeg', {
+    minZoom: 9, maxZoom: 19, attribution: 'Luchtfoto: Beeldmateriaal Nederland (CC BY 4.0)',
+  });
+  map.attributionControl.setPrefix(false);
+  overviewLayer = L.layerGroup();
+  routeLayer = L.layerGroup().addTo(map);
+  poiLayer = L.layerGroup().addTo(map);
+  map.on('dragstart', () => {
+    if (walk) walk.follow = false;
+  });
+  map.on('moveend', () => {
+    if (document.body.dataset.view === 'kaart') drawMapPois();
+  });
+}
+
+function poiMarker(poi, { small = false, nr = null } = {}) {
+  const [icon, label] = POI[poi.cat];
+  const size = small ? 22 : 34;
+  const marker = L.marker([poi.lat, poi.lng], {
+    icon: L.divIcon({ className: '', html: `<div class="marker marker-poi${small ? ' small' : ''}">${icon}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] }),
+    title: poi.name || label, keyboard: false, zIndexOffset: small ? 0 : 200,
+  });
+  marker.on('click', () => showPoi(poi, nr));
+  return marker;
+}
+
+function bearing(a, b) {
+  const y = Math.sin(((b[1] - a[1]) * Math.PI) / 180) * Math.cos((b[0] * Math.PI) / 180);
+  const x = Math.cos((a[0] * Math.PI) / 180) * Math.sin((b[0] * Math.PI) / 180)
+    - Math.sin((a[0] * Math.PI) / 180) * Math.cos((b[0] * Math.PI) / 180) * Math.cos(((b[1] - a[1]) * Math.PI) / 180);
+  return (Math.atan2(y, x) * 180) / Math.PI;
+}
+
+function drawRoute(route, { reversed = false, pois = true, fit = true } = {}) {
+  routeLayer.clearLayers();
+  poiLayer.clearLayers();
+  const prep = prepFor(route, reversed);
+  const line = prep.line;
+  L.polyline(line, { color: '#fff', weight: 11, opacity: 0.95, interactive: false }).addTo(routeLayer);
+  L.polyline(line, { color: getComputedStyle(document.body).getPropertyValue('--route').trim() || '#c2185b', weight: 6, opacity: 1, interactive: false }).addTo(routeLayer);
+  // Pijlen in looprichting, om de 500 m
+  const step = Math.max(350, Math.min(700, prep.total / 8));
+  for (let m = step / 2; m < prep.total; m += step) {
+    const p = pointAt(prep, m);
+    const q = pointAt(prep, Math.min(prep.total, m + 15));
+    L.marker(p, {
+      interactive: false, keyboard: false,
+      icon: L.divIcon({ className: '', html: `<div class="marker-arrow" style="transform:rotate(${bearing(p, q) - 90}deg)">➤</div>`, iconSize: [20, 20], iconAnchor: [10, 10] }),
+    }).addTo(routeLayer);
+  }
+  const startIcon = L.divIcon({ className: '', html: '<div class="marker marker-start">S</div>', iconSize: [34, 34], iconAnchor: [17, 17] });
+  L.marker(line[0], { icon: startIcon, interactive: false, keyboard: false, zIndexOffset: 500 }).addTo(routeLayer);
+  if (!route.loop) {
+    const endIcon = L.divIcon({ className: '', html: '<div class="marker marker-end">E</div>', iconSize: [30, 30], iconAnchor: [15, 15] });
+    L.marker(line[line.length - 1], { icon: endIcon, interactive: false, keyboard: false, zIndexOffset: 400 }).addTo(routeLayer);
+  }
+  if (pois) {
+    let nr = 0;
+    for (const { poi } of alongFor(route, reversed)) {
+      const numbered = poi.cat !== 'monument';
+      if (numbered) nr++;
+      poiMarker(poi, { small: SILENT.has(poi.cat), nr: numbered ? nr : null }).addTo(poiLayer);
+    }
+  }
+  if (fit) fitRoute(line);
+}
+
+function fitRoute(line) {
+  requestAnimationFrame(() => {
+    map.invalidateSize();
+    if (walk && walk.gotFix) return; // tijdens het lopen blijft de kaart bij de eigen positie
+    map.fitBounds(L.latLngBounds(line), { padding: [28, 28], maxZoom: 17 });
+  });
+}
+
+function drawOverview() {
+  overviewLayer.clearLayers();
+  for (const route of state.routes) {
+    L.polyline(route.line, { color: '#fff', weight: 7, opacity: 0.8, interactive: false }).addTo(overviewLayer);
+    L.polyline(route.line, { color: '#1f5c3a', weight: 4, opacity: 0.9, interactive: false }).addTo(overviewLayer);
+    // Brede onzichtbare lijn zodat tikken makkelijk raak is
+    L.polyline(route.line, { color: '#000', weight: 28, opacity: 0, interactive: true })
+      .on('click', () => go(`#/route/${route.id}`)).addTo(overviewLayer);
+  }
+}
+
+// Kaart-tab: punten pas tonen als je ver genoeg hebt ingezoomd, anders wordt het een brij.
+const MAP_POI_ZOOM = 15;
+function drawMapPois() {
+  poiLayer.clearLayers();
+  const zoom = map.getZoom();
+  $('#map-hint').hidden = zoom >= MAP_POI_ZOOM;
+  if (zoom < MAP_POI_ZOOM) return;
+  const bounds = map.getBounds().pad(0.1);
+  for (const poi of state.pois) {
+    if (poi.cat === 'monument' && zoom < 17) continue;
+    if (bounds.contains([poi.lat, poi.lng])) poiMarker(poi, { small: SILENT.has(poi.cat) }).addTo(poiLayer);
+  }
+}
+
+function showMe(pos, accuracy) {
+  if (!meMarker) {
+    meMarker = L.marker(pos, {
+      icon: L.divIcon({ className: '', html: '<div class="marker marker-me"></div>', iconSize: [26, 26], iconAnchor: [13, 13] }),
+      interactive: false, keyboard: false, zIndexOffset: 1000,
+    }).addTo(map);
+    meCircle = L.circle(pos, { radius: accuracy || 0, color: '#1a73e8', weight: 1, fillOpacity: 0.12, interactive: false }).addTo(map);
+  } else {
+    meMarker.setLatLng(pos);
+    meCircle.setLatLng(pos).setRadius(Math.min(accuracy || 0, 200));
+  }
+}
+
+// ---------- Locatie ----------
+
+function startWatching(onError) {
+  if (watchId !== null || !navigator.geolocation) {
+    if (!navigator.geolocation) onError?.({ code: 0 });
+    return;
+  }
+  watchId = navigator.geolocation.watchPosition(
+    (p) => onPosition([p.coords.latitude, p.coords.longitude], p.coords.accuracy),
+    (err) => onError?.(err),
+    { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 },
+  );
+}
+
+function stopWatching() {
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+}
+
+function onPosition(pos, accuracy) {
+  state.me = pos;
+  state.meAccuracy = accuracy;
+  showMe(pos, accuracy);
+  if (state.centerOnFix) {
+    state.centerOnFix = false;
+    map.setView(pos, 15);
+  }
+  if (walk) onWalkPosition(pos, accuracy);
+}
+
+function locationHelp(err) {
+  if (err && err.code === 1) {
+    return 'De app mag je locatie niet zien. Open Instellingen, kies Privacy, dan Locatievoorzieningen, en zet locatie aan voor Safari of voor deze app.';
+  }
+  return 'Je locatie is nu niet te bepalen. Ga even buiten staan met vrij zicht op de lucht en probeer het opnieuw.';
+}
+
+// ---------- Schermen ----------
+
+function go(hash) {
+  if (location.hash === hash) render();
+  else location.hash = hash;
+}
+
+function setView(view, { title = '', back = null } = {}) {
+  document.body.dataset.view = view;
+  $('#topbar').innerHTML = back
+    ? `<button class="back" data-action="back" aria-label="Terug">‹ Terug</button><h1>${esc(title)}</h1>`
+    : `<h1>${esc(title)}</h1>`;
+  state.backTo = back || '#/routes';
+  document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('active', a.dataset.tab === view));
+  $('#map-buttons').innerHTML = '';
+  $('#walk').innerHTML = '';
+  window.scrollTo(0, 0);
+}
+
+function render() {
+  const hash = location.hash || '#/routes';
+  const [, view, arg] = hash.split('/');
+  if (walk && view !== 'wandel') {
+    // Tijdens een wandeling blijft de wandelmodus het scherm
+    location.hash = '#/wandel';
+    return;
+  }
+  if (view !== 'kaart' && map.hasLayer(overviewLayer)) map.removeLayer(overviewLayer);
+  if (view !== 'wandel' && view !== 'kaart') stopWatching();
+  switch (view) {
+    case 'kaart': return renderMapView();
+    case 'bewaard': return renderSaved();
+    case 'route': return renderRoute(decodeURIComponent(arg || ''));
+    case 'maak': return renderMake();
+    case 'voorstellen': return renderProposals();
+    case 'wandel': return renderWalk();
+    default: return renderRoutes();
+  }
+}
+
+function card(route, extra = '') {
+  const where = route.place ? `Start bij ${esc(route.place)}` : '';
+  return `<a class="card" href="#/route/${encodeURIComponent(route.id)}">
+    <h3>${esc(route.name)}</h3>
+    <div class="facts">${facts(route)}</div>
+    <div class="where">${where}${extra}</div>
+    <div class="icons">${iconCounts(route)}</div>
+  </a>`;
+}
+
+function renderRoutes() {
+  setView('routes', { title: 'Wandelen in West Betuwe' });
+  const from = origin();
+  const [min, max] = LENGTHS[state.length] || [0, 999];
+  const list = state.routes
+    .filter((r) => r.km >= min && r.km < max)
+    .map((r) => ({ r, d: haversine(from, r.start) }))
+    .sort((a, b) => a.d - b.d);
+  const options = ['Bij mij', ...state.places.map((p) => p.name)]
+    .map((n) => `<option${n === state.place ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  const chip = (key, label, sub) => `<button class="chip" data-action="length" data-length="${key}" aria-pressed="${state.length === key}">${label}<small>${sub}</small></button>`;
+  const active = store.activeWalk();
+  const resume = active ? `<div class="notice"><strong>Je was onderweg met ${esc(active.route.name)}.</strong>
+      <button class="btn primary" data-action="resume">Verder wandelen</button>
+      <button class="btn plain" data-action="discard-walk">Wandeling stoppen</button></div>` : '';
+  const install = IS_IOS && !IS_STANDALONE && !store.prefs.get('installHidden', false)
+    ? `<div class="notice"><strong>Zet de app op je beginscherm.</strong> Dan werkt hij ook zonder internet.
+       <div class="btn-row"><button class="btn" data-action="install-help">Hoe?</button>
+       <button class="btn plain" data-action="install-hide">Niet nu</button></div></div>` : '';
+  const whereLabel = state.place === 'Bij mij' ? 'bij jou vandaan' : `van ${esc(state.place)}`;
+  $('#content').innerHTML = `
+    ${resume}${install}
+    <label class="field"><span>Routes in de buurt van</span><select id="place">${options}</select></label>
+    <div class="chips" role="group" aria-label="Lengte">
+      ${chip('kort', 'Kort', 'tot 5 km')}${chip('middel', 'Middel', '5 tot 10 km')}${chip('lang', 'Lang', 'vanaf 10 km')}
+    </div>
+    <p class="count">${list.length} routes, dichtstbijzijnde eerst</p>
+    ${list.slice(0, 40).map(({ r, d }) => card(r, ` · ${formatKm(d)} ${whereLabel}`)).join('') || '<p class="empty">Geen routes met deze lengte.</p>'}
+    <button class="btn" data-action="make">Maak zelf een rondje</button>
+    <p class="source">Routes: ${esc(state.attribution)}</p>`;
+}
+
+function renderSaved() {
+  setView('bewaard', { title: 'Bewaard' });
+  const ids = store.savedIds();
+  const library = ids.map((id) => state.routes.find((r) => r.id === id)).filter(Boolean);
+  const own = store.ownRoutes();
+  const row = (r) => `${card(r)}<button class="btn danger" data-action="remove" data-id="${esc(r.id)}" style="margin:-4px 0 18px">Verwijder ${esc(r.name)}</button>`;
+  $('#content').innerHTML = library.length + own.length
+    ? `${library.map(row).join('')}${own.map(row).join('')}`
+    : `<p class="empty">Nog niets bewaard.<br>Open een route en tik op “Bewaar”.</p>
+       <a class="btn primary" href="#/routes">Naar de routes</a>`;
+}
+
+function renderMapView() {
+  setView('kaart', { title: 'Kaart' });
+  routeLayer.clearLayers();
+  poiLayer.clearLayers();
+  drawOverview();
+  overviewLayer.addTo(map);
+  $('#map-buttons').innerHTML = `
+    <button data-action="locate">Waar ben ik</button>
+    <button data-action="toggle-base">${map.hasLayer(baseLucht) ? 'Kaart' : 'Luchtfoto'}</button>
+    <div id="map-hint" class="map-hint">Tik op een groene lijn voor de route. Zoom in voor bankjes en horeca.</div>`;
+  requestAnimationFrame(() => {
+    map.invalidateSize();
+    if (!state.mapSeen) {
+      state.mapSeen = true;
+      const o = origin();
+      map.setView(o, 13);
+    }
+    drawMapPois();
+  });
+}
+
+function renderRoute(id) {
+  const route = findRoute(id);
+  if (!route) return go('#/routes');
+  const back = id.startsWith('voorstel') ? '#/voorstellen' : (state.lastList || '#/routes');
+  setView('route', { title: route.name, back });
+  state.currentRoute = route;
+  const reversed = state.reversed && state.reversedFor === id;
+  drawRoute(route, { reversed });
+  const prep = prepFor(route, reversed);
+  const along = alongFor(route, reversed);
+  let nr = 0;
+  const rows = along.filter((x) => x.poi.cat !== 'monument').map(({ poi, along: m }) => {
+    nr++;
+    const [icon, label] = POI[poi.cat];
+    const sub = poi.name && poi.name !== label ? `<small>${label}</small>` : '';
+    return `<li><button class="poi-row" data-action="poi" data-id="${esc(poi.id)}" data-nr="${nr}">
+      <span class="poi-nr">${nr}</span><span class="poi-icon" aria-hidden="true">${icon}</span>
+      <span class="name">${esc(poi.name || label)}${sub}</span><span class="at">${formatKm(m)}</span></button></li>`;
+  }).join('');
+  const monuments = along.filter((x) => x.poi.cat === 'monument').length;
+  const saved = route.kind ? store.ownRoutes().some((r) => r.id === route.id) : store.isSaved(route.id);
+  const isProposal = id.startsWith('voorstel');
+  const mapsUrl = IS_IOS
+    ? `https://maps.apple.com/?daddr=${prep.line[0][0]},${prep.line[0][1]}`
+    : `https://www.google.com/maps/dir/?api=1&destination=${prep.line[0][0]},${prep.line[0][1]}`;
+  $('#content').innerHTML = `
+    <h2>${esc(route.name)}</h2>
+    <p class="facts-big">${facts(route)}</p>
+    <p class="where">${route.place ? `Start bij ${esc(route.place)}` : ''}${route.operator ? ` · ${esc(route.operator)}` : ''}</p>
+    <div class="stack" style="margin-top:14px">
+      <button class="btn primary" data-action="start-walk">Start wandeling</button>
+      <a class="btn" href="${mapsUrl}" target="_blank" rel="noopener">Breng mij naar de start</a>
+      ${route.loop ? `<button class="btn plain" data-action="reverse">Andere kant op lopen</button>` : ''}
+      ${isProposal || !saved
+        ? `<button class="btn plain" data-action="save">♡ Bewaar</button>`
+        : `<button class="btn plain" data-action="unsave">♥ Bewaard. Tik om te verwijderen</button>`}
+    </div>
+    <h3 class="section-title">Onderweg</h3>
+    ${rows ? `<ul class="poi-list">${rows}</ul>` : '<p class="empty">Geen punten bekend langs deze route.</p>'}
+    ${monuments ? `<p class="where" style="margin-top:10px">🏛️ Ook ${monuments} rijksmonument${monuments > 1 ? 'en' : ''} langs de route. Ze staan klein op de kaart.</p>` : ''}
+    <p class="source">${route.kind === 'eigen' || isProposal ? 'Route berekend met BRouter. ' : ''}${esc(state.attribution)}. Rijksmonumenten: RCE (CC BY 4.0).</p>`;
+}
+
+function hoursText(raw) {
+  const days = { Mo: 'ma', Tu: 'di', We: 'wo', Th: 'do', Fr: 'vr', Sa: 'za', Su: 'zo', PH: 'feestdagen' };
+  return raw.replace(/\b(Mo|Tu|We|Th|Fr|Sa|Su|PH)\b/g, (d) => days[d]).replace(/\boff\b/g, 'gesloten').replace(/\bclosed\b/g, 'gesloten');
+}
+
+function poiBody(poi) {
+  const [, label] = POI[poi.cat];
+  const parts = [];
+  if (poi.text) parts.push(`<p>${esc(poi.text)}</p>`);
+  if (poi.hours) parts.push(`<p><strong>Open:</strong> ${esc(hoursText(poi.hours))}<br><small>Volgens OpenStreetMap, kan verouderd zijn.</small></p>`);
+  if (poi.textSource) parts.push(`<p><a href="${esc(poi.textSource)}" target="_blank" rel="noopener">Tekst: Wikipedia (CC BY-SA)</a></p>`);
+  if (poi.url) parts.push(`<p><a href="${esc(poi.url)}" target="_blank" rel="noopener">${poi.cat === 'monument' ? 'Bekijk in het monumentenregister' : 'Website'}</a></p>`);
+  if (poi.monument) parts.push(`<p><a href="${esc(poi.monument)}" target="_blank" rel="noopener">Rijksmonument: bekijk in het register</a></p>`);
+  return { label, html: parts.join('') };
+}
+
+function showPoi(poi, nr = null) {
+  const [icon] = POI[poi.cat];
+  const { label, html } = poiBody(poi);
+  if (document.body.dataset.view === 'route' || document.body.dataset.view === 'kaart') {
+    map.setView([poi.lat, poi.lng], Math.max(map.getZoom(), 16));
+  }
+  showModal(`
+    <div class="poi-card-head" style="display:flex;gap:12px;align-items:center;margin-bottom:10px">
+      <span class="poi-icon" aria-hidden="true">${icon}</span>
+      <div><h2 style="margin:0">${nr ? `${nr}. ` : ''}${esc(poi.name || label)}</h2><span class="label">${label}</span></div>
+    </div>
+    ${html}
+    <button class="btn primary" data-action="close-modal">Sluiten</button>`);
+}
+
+function showModal(html) {
+  const modal = $('#modal');
+  modal.innerHTML = `<div class="box" role="dialog" aria-modal="true">${html}</div>`;
+  modal.hidden = false;
+}
+
+function closeModal() {
+  $('#modal').hidden = true;
+  $('#modal').innerHTML = '';
+}
+
+// ---------- Zelf een rondje maken ----------
+
+function renderMake() {
+  setView('maak', { title: 'Maak zelf een rondje', back: '#/routes' });
+  const from = store.prefs.get('makeFrom', 'Vanaf hier');
+  const target = store.prefs.get('makeKm', 5);
+  const options = ['Vanaf hier', ...state.places.map((p) => p.name)]
+    .map((n) => `<option${n === from ? ' selected' : ''}>${esc(n)}</option>`).join('');
+  const chip = (v) => `<button class="chip" data-action="make-km" data-km="${v}" aria-pressed="${target === v}">${v} km<small>${formatDuration(minutesFor(v * 1000))}</small></button>`;
+  $('#content').innerHTML = `
+    ${navigator.onLine ? '' : '<div class="notice warn">Een rondje maken heeft internet nodig. De vaste routes werken wel zonder.</div>'}
+    <label class="field"><span>Vanaf waar?</span><select id="make-from">${options}</select></label>
+    <div class="field"><span>Hoe ver?</span>
+      <div class="chips" role="group" aria-label="Afstand">${[3, 5, 8, 10].map(chip).join('')}</div></div>
+    <button class="btn primary" data-action="make-go">Maak rondjes</button>
+    <p id="make-status" class="count" style="margin-top:14px" aria-live="polite"></p>`;
+}
+
+async function makeLoops() {
+  const fromName = $('#make-from').value;
+  const targetKm = store.prefs.get('makeKm', 5);
+  store.prefs.set('makeFrom', fromName);
+  const status = $('#make-status');
+  const btn = document.querySelector('[data-action="make-go"]');
+  btn.disabled = true;
+  try {
+    let start;
+    if (fromName === 'Vanaf hier') {
+      status.innerHTML = '<div class="spinner"></div>Je locatie zoeken…';
+      start = await currentPosition();
+    } else {
+      const p = state.places.find((x) => x.name === fromName);
+      start = [p.lat, p.lng];
+    }
+    status.innerHTML = '<div class="spinner"></div>Rondjes zoeken. Dit duurt ongeveer een halve minuut.';
+    const library = state.routes.map((r) => prepFor(r));
+    const picked = await generateLoops(start, targetKm * 1000, state.pois, library, (done, total) => {
+      status.innerHTML = `<div class="spinner"></div>Rondjes zoeken: ${done} van ${total} richtingen bekeken.`;
+    });
+    const where = fromName === 'Vanaf hier' ? 'vanaf hier' : `vanaf ${fromName}`;
+    state.proposals = picked.map((c, i) => ({
+      id: `voorstel-${i + 1}`,
+      name: `Voorstel ${i + 1}`,
+      saveName: `Rondje ${String(Math.round(c.meters / 100) / 10).replace('.', ',')} km ${where}`,
+      km: Math.round(c.meters / 100) / 10,
+      minutes: Math.round(minutesFor(c.meters) / 5) * 5,
+      loop: true, start: c.line[0], place: fromName === 'Vanaf hier' ? '' : fromName,
+      line: c.line, kind: 'voorstel', poiCount: c.poiCount, repeat: c.repeat,
+    }));
+    for (const key of [...state.preps.keys()]) if (key.startsWith('voorstel')) { state.preps.delete(key); state.along.delete(key); }
+    state.selectedProposal = 0;
+    go('#/voorstellen');
+  } catch (err) {
+    btn.disabled = false;
+    const text = err && err.geo
+      ? locationHelp(err.geo)
+      : !navigator.onLine
+        ? 'Er is geen internet. Een rondje maken lukt nu niet. De vaste routes werken wel.'
+        : err && err.message === 'geen-rondje'
+          ? 'Hier is geen goed rondje van deze lengte te vinden. Kies een andere afstand of een andere plek.'
+          : 'Het maken van rondjes lukt nu niet. Probeer het over een paar minuten opnieuw.';
+    status.innerHTML = `<div class="notice warn">${text}</div>`;
+  }
+}
+
+function currentPosition() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) return reject({ geo: { code: 0 } });
+    navigator.geolocation.getCurrentPosition(
+      (p) => { state.me = [p.coords.latitude, p.coords.longitude]; resolve(state.me); },
+      (err) => reject({ geo: err }),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 },
+    );
+  });
+}
+
+const PROPOSAL_COLORS = ['#c2185b', '#1565c0', '#e65100'];
+
+function renderProposals() {
+  if (!state.proposals.length) return go('#/maak');
+  setView('voorstellen', { title: 'Kies een rondje', back: '#/maak' });
+  routeLayer.clearLayers();
+  poiLayer.clearLayers();
+  const all = [];
+  state.proposals.forEach((p, i) => {
+    const selected = i === state.selectedProposal;
+    L.polyline(p.line, { color: '#fff', weight: selected ? 11 : 8, opacity: 0.9, interactive: false }).addTo(routeLayer);
+    const line = L.polyline(p.line, { color: PROPOSAL_COLORS[i], weight: selected ? 7 : 4, opacity: selected ? 1 : 0.75 }).addTo(routeLayer);
+    line.on('click', () => { state.selectedProposal = i; renderProposals(); });
+    if (selected) line.bringToFront();
+    all.push(...p.line);
+  });
+  L.marker(state.proposals[0].line[0], {
+    icon: L.divIcon({ className: '', html: '<div class="marker marker-start">S</div>', iconSize: [34, 34], iconAnchor: [17, 17] }), interactive: false,
+  }).addTo(routeLayer);
+  fitRoute(all);
+  $('#content').innerHTML = state.proposals.map((p, i) => `
+    <button class="card${i === state.selectedProposal ? ' selected' : ''}" data-action="pick-proposal" data-i="${i}" style="border-left:10px solid ${PROPOSAL_COLORS[i]}">
+      <h3>${esc(p.name)}</h3>
+      <div class="facts">${km(p.km)} · ${formatDuration(p.minutes)}</div>
+      <div class="where">${p.poiCount} punt${p.poiCount === 1 ? '' : 'en'} onderweg${p.repeat > 0.15 ? ` · ${Math.round(p.repeat * 100)}% heen en terug over hetzelfde pad` : ''}</div>
+    </button>`).join('') + `
+    <button class="btn primary" data-action="open-proposal">Bekijk ${esc(state.proposals[state.selectedProposal].name)}</button>
+    <button class="btn plain" data-action="make" style="margin-top:12px">Andere rondjes maken</button>`;
+}
+
+// ---------- Wandelmodus ----------
+
+function beep(kind) {
+  if (!audioCtx) return;
+  const notes = kind === 'off' ? [[330, 0, 0.22], [247, 0.26, 0.3]] : kind === 'finish' ? [[523, 0, 0.16], [659, 0.18, 0.16], [784, 0.36, 0.3]] : [[659, 0, 0.16], [880, 0.2, 0.24]];
+  const t0 = audioCtx.currentTime + 0.02;
+  for (const [freq, at, dur] of notes) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.0001, t0 + at);
+    gain.gain.exponentialRampToValueAtTime(0.5, t0 + at + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + at + dur);
+    osc.connect(gain).connect(audioCtx.destination);
+    osc.start(t0 + at);
+    osc.stop(t0 + at + dur + 0.05);
+  }
+  if (navigator.vibrate) navigator.vibrate(kind === 'off' ? [200, 100, 200] : 200);
+}
+
+async function requestWakeLock() {
+  if (!walk) return;
+  if (!('wakeLock' in navigator)) {
+    walk.noWakeLock = true;
+    return;
+  }
+  try {
+    walk.wakeLock = await navigator.wakeLock.request('screen');
+    walk.noWakeLock = false;
+  } catch {
+    walk.noWakeLock = true;
+  }
+}
+
+function startWalk(route, reversed, saved = null) {
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx && !audioCtx) audioCtx = new Ctx();
+    if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  } catch { /* geen geluid beschikbaar */ }
+  const line = prepFor(route, reversed).line;
+  walk = { route, reversed, state: createWalk(line, state.pois, saved || {}), follow: true, gotFix: false, lastSave: 0, last: null, geoError: null, cards: [] };
+  store.setActiveWalk({ route, reversed, snap: snapshot(walk.state) });
+  requestWakeLock();
+  go('#/wandel');
+}
+
+function endWalk() {
+  if (walk && walk.wakeLock) walk.wakeLock.release().catch(() => {});
+  walk = null;
+  store.setActiveWalk(null);
+  stopWatching();
+  closeModal();
+}
+
+function renderWalk() {
+  if (!walk) {
+    const active = store.activeWalk();
+    if (!active) return go('#/routes');
+    return startWalk(active.route, active.reversed, active.snap);
+  }
+  setView('wandel');
+  drawRoute(walk.route, { reversed: walk.reversed, fit: !walk.gotFix });
+  startWatching((err) => {
+    if (walk) { walk.geoError = err; paintWalk(); }
+  });
+  paintWalk();
+}
+
+function onWalkPosition(pos, accuracy) {
+  walk.geoError = null;
+  const result = updateWalk(walk.state, pos, accuracy);
+  walk.last = result;
+  if (!walk.gotFix) {
+    walk.gotFix = true;
+    map.setView(pos, 17);
+  } else if (walk.follow) {
+    map.panTo(pos, { animate: true, duration: 0.5 });
+  }
+  for (const ev of result.events) {
+    if (ev.type === 'poi') { walk.cards.push(ev.poi); beep('poi'); }
+    if (ev.type === 'off') beep('off');
+    if (ev.type === 'finish') {
+      beep('finish');
+      showModal(`<h2>Je bent er!</h2><p>${esc(walk.route.name)}: ${km(walk.route.km)} gelopen.</p>
+        <button class="btn primary" data-action="finish-walk">Klaar</button>`);
+    }
+  }
+  const now = Date.now();
+  if (now - walk.lastSave > 5000 || result.events.length) {
+    walk.lastSave = now;
+    store.setActiveWalk({ route: walk.route, reversed: walk.reversed, snap: snapshot(walk.state) });
+  }
+  paintWalk();
+}
+
+function paintWalk() {
+  if (!walk || document.body.dataset.view !== 'wandel') return;
+  const r = walk.last;
+  const total = walk.state.prep.total;
+  const remaining = r ? r.remaining : total - walk.state.progress;
+  const next = r ? r.next : null;
+  let note = '';
+  if (walk.geoError) note = `<div class="walk-note">${locationHelp(walk.geoError)}</div>`;
+  else if (!walk.gotFix) note = '<div class="walk-note">Je locatie zoeken… Houd de telefoon even stil buiten.</div>';
+  else if (walk.noWakeLock && !walk.wakeNoteClosed) {
+    note = `<div class="walk-note">Het scherm kan vanzelf uitgaan. Zet in Instellingen bij Scherm en helderheid “Automatisch slot” op Nooit tijdens het wandelen.
+      <button class="btn plain" data-action="close-wake-note" style="margin-top:8px">Begrepen</button></div>`;
+  }
+  const alert = r && r.offRoute && !walk.state.muted
+    ? `<div class="walk-alert" role="alert"><strong>Je bent ${formatKm(r.distToRoute)} van de route af</strong>
+        De roze lijn op de kaart is de route.
+        <button class="btn" data-action="mute-off" style="margin-top:10px">Ik wijk bewust af</button></div>` : '';
+  const nextHtml = next
+    ? `<span class="poi-icon" aria-hidden="true">${POI[next.poi.cat][0]}</span><span>Volgende: ${esc(next.poi.name || POI[next.poi.cat][1])} over ${formatKm(next.dist)}</span>`
+    : '<span>Geen punten meer tot het einde</span>';
+  let cardHtml = '';
+  if (walk.cards.length) {
+    const poi = walk.cards[0];
+    const { label, html } = poiBody(poi);
+    cardHtml = `<div class="poi-card" role="dialog" aria-label="Punt onderweg">
+      <div class="head"><span class="poi-icon" aria-hidden="true">${POI[poi.cat][0]}</span>
+        <div><h2>${esc(poi.name || label)}</h2><span class="label">${label}</span></div></div>
+      ${html}
+      <button class="btn primary" data-action="close-card">${walk.cards.length > 1 ? `Volgende (nog ${walk.cards.length - 1})` : 'Sluiten'}</button></div>`;
+  }
+  $('#walk').innerHTML = `
+    <div class="walk-top">
+      <div class="big">Nog ${formatKm(remaining)} · c. ${formatDuration(minutesFor(remaining))}</div>
+      <div class="small">${esc(walk.route.name)}</div>
+    </div>
+    ${alert || note}
+    <div class="walk-bottom">
+      <div class="walk-next">${nextHtml}</div>
+      <div class="btn-row">
+        <button class="btn" data-action="recenter">Waar ben ik</button>
+        <button class="btn danger" data-action="stop-walk">Stop</button>
+      </div>
+    </div>
+    ${cardHtml}`;
+}
+
+// ---------- Bediening ----------
+
+const actions = {
+  back: () => go(state.backTo),
+  length: (el) => {
+    state.length = state.length === el.dataset.length ? '' : el.dataset.length;
+    store.prefs.set('length', state.length);
+    renderRoutes();
+  },
+  make: () => go('#/maak'),
+  'make-km': (el) => { store.prefs.set('makeKm', Number(el.dataset.km)); store.prefs.set('makeFrom', $('#make-from').value); renderMake(); },
+  'make-go': () => makeLoops(),
+  'pick-proposal': (el) => { state.selectedProposal = Number(el.dataset.i); renderProposals(); },
+  'open-proposal': () => go(`#/route/${state.proposals[state.selectedProposal].id}`),
+  poi: (el) => {
+    const poi = state.pois.find((p) => p.id === el.dataset.id);
+    if (poi) showPoi(poi, Number(el.dataset.nr));
+  },
+  'close-modal': closeModal,
+  reverse: () => {
+    const id = state.currentRoute.id;
+    state.reversed = !(state.reversed && state.reversedFor === id);
+    state.reversedFor = id;
+    renderRoute(id);
+  },
+  save: () => {
+    const route = state.currentRoute;
+    if (route.kind === 'voorstel') {
+      const own = { ...route, id: 'eigen-' + Date.now(), name: route.saveName, kind: 'eigen' };
+      delete own.saveName;
+      store.addOwnRoute(own);
+      showModal(`<h2>Bewaard</h2><p>${esc(own.name)} staat nu onder Bewaard.</p><button class="btn primary" data-action="close-modal">Sluiten</button>`);
+    } else if (route.kind) {
+      store.addOwnRoute(route);
+    } else if (!store.isSaved(route.id)) {
+      store.toggleSaved(route.id);
+    }
+    if (route.kind !== 'voorstel') renderRoute(route.id);
+  },
+  unsave: () => {
+    const route = state.currentRoute;
+    if (route.kind) return actions.remove({ dataset: { id: route.id } });
+    store.toggleSaved(route.id);
+    renderRoute(route.id);
+  },
+  remove: (el) => {
+    const route = findRoute(el.dataset.id);
+    showModal(`<h2>Verwijderen?</h2><p>${esc(route ? route.name : 'Deze route')} verdwijnt uit Bewaard.</p>
+      <button class="btn danger" data-action="remove-yes" data-id="${esc(el.dataset.id)}">Ja, verwijder</button>
+      <button class="btn plain" data-action="close-modal" style="margin-top:12px">Nee, bewaar</button>`);
+  },
+  'remove-yes': (el) => {
+    const id = el.dataset.id;
+    if (store.ownRoutes().some((r) => r.id === id)) store.removeOwnRoute(id);
+    else if (store.isSaved(id)) store.toggleSaved(id);
+    closeModal();
+    go('#/bewaard');
+  },
+  'start-walk': () => {
+    const id = state.currentRoute.id;
+    startWalk(state.currentRoute, state.reversed && state.reversedFor === id);
+  },
+  resume: () => go('#/wandel'),
+  'discard-walk': () => { store.setActiveWalk(null); renderRoutes(); },
+  'stop-walk': () => showModal(`<h2>Wandeling stoppen?</h2>
+      <button class="btn danger" data-action="finish-walk">Ja, stop</button>
+      <button class="btn primary" data-action="close-modal" style="margin-top:12px">Nee, verder wandelen</button>`),
+  'finish-walk': () => {
+    const id = walk ? walk.route.id : null;
+    endWalk();
+    go(id && findRoute(id) ? `#/route/${encodeURIComponent(id)}` : '#/routes');
+  },
+  recenter: () => {
+    if (!walk) return;
+    walk.follow = true;
+    if (state.me) map.setView(state.me, Math.max(map.getZoom(), 17));
+    else fitRoute(walk.state.prep.line);
+  },
+  'mute-off': () => { muteOffRoute(walk.state); paintWalk(); },
+  'close-card': () => { walk.cards.shift(); paintWalk(); },
+  'close-wake-note': () => { walk.wakeNoteClosed = true; paintWalk(); },
+  locate: () => {
+    startWatching((err) => showModal(`<h2>Locatie</h2><p>${locationHelp(err)}</p><button class="btn primary" data-action="close-modal">Sluiten</button>`));
+    if (state.me) map.setView(state.me, 15);
+    else state.centerOnFix = true;
+  },
+  'toggle-base': () => {
+    if (map.hasLayer(baseLucht)) { map.removeLayer(baseLucht); baseBrt.addTo(map); } else { map.removeLayer(baseBrt); baseLucht.addTo(map); }
+    renderMapView();
+  },
+  'install-help': () => showModal(`<h2>Op je beginscherm zetten</h2>
+    <ol>
+      <li>Tik onderin Safari op het vierkantje met het pijltje omhoog (Deel).</li>
+      <li>Schuif omlaag en tik op <strong>Zet op beginscherm</strong>.</li>
+      <li>Tik rechtsboven op <strong>Voeg toe</strong>.</li>
+    </ol>
+    <p>Daarna open je de app met het nieuwe icoon op je beginscherm.</p>
+    <button class="btn primary" data-action="close-modal">Sluiten</button>`),
+  'install-hide': () => { store.prefs.set('installHidden', true); renderRoutes(); },
+};
+
+function wire() {
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (el) {
+      e.preventDefault();
+      actions[el.dataset.action]?.(el);
+      return;
+    }
+    if (e.target === $('#modal')) closeModal();
+  });
+  document.addEventListener('change', async (e) => {
+    if (e.target.id === 'place') {
+      state.place = e.target.value;
+      store.prefs.set('place', state.place);
+      if (state.place === 'Bij mij' && !state.me) {
+        try {
+          await currentPosition();
+        } catch (err) {
+          state.place = 'Geldermalsen';
+          store.prefs.set('place', state.place);
+          showModal(`<h2>Locatie</h2><p>${locationHelp(err.geo)}</p><p>De lijst toont nu routes bij Geldermalsen.</p><button class="btn primary" data-action="close-modal">Sluiten</button>`);
+        }
+      }
+      renderRoutes();
+    }
+  });
+  window.addEventListener('hashchange', () => {
+    const view = (location.hash.split('/')[1] || 'routes');
+    if (['routes', 'kaart', 'bewaard'].includes(view)) state.lastList = `#/${view}`;
+    closeModal();
+    render();
+  });
+  const net = () => {
+    const off = !navigator.onLine;
+    $('#offline').hidden = !off;
+    document.body.classList.toggle('is-offline', off);
+  };
+  window.addEventListener('online', net);
+  window.addEventListener('offline', net);
+  net();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && walk) requestWakeLock();
+  });
+}
+
+async function init() {
+  initMap();
+  wire();
+  try {
+    await loadData();
+  } catch {
+    $('#content').innerHTML = `<div class="notice warn">De routes konden niet geladen worden. Controleer de internetverbinding en open de app opnieuw.</div>`;
+    document.body.dataset.view = 'routes';
+    return;
+  }
+  store.migrateOldRoutes((line) => prepareLine(line).total);
+  if (store.activeWalk() && location.hash === '#/wandel') location.hash = '#/routes';
+  render();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+}
+
+init();
+
+// Voor tests: laat de staat zien zonder de app te veranderen
+window.__wwb = { state, getWalk: () => walk };

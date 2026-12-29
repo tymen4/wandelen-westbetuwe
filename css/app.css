@@ -1,0 +1,238 @@
+/* Wandelen in West Betuwe. Maten: tekst minimaal 18 px, knoppen minimaal 56 px hoog. */
+:root {
+  --green: #1f5c3a;
+  --green-dark: #17442b;
+  --green-soft: #e4efe7;
+  --ink: #1b1b1b;
+  --muted: #4a4a4a;
+  --paper: #faf8f3;
+  --card: #ffffff;
+  --line: #d9d5ca;
+  --route: #c2185b;
+  --warn: #9c1c14;
+  --warn-soft: #fde8e6;
+  --tabs-h: 76px;
+  --top-h: 64px;
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-t: env(safe-area-inset-top, 0px);
+}
+
+* { box-sizing: border-box; }
+html { font-size: 112.5%; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  line-height: 1.4;
+  overscroll-behavior: none;
+}
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: 1.5rem; line-height: 1.2; }
+h2 { font-size: 1.3rem; line-height: 1.25; }
+h3 { font-size: 1.1rem; }
+a { color: var(--green-dark); }
+[hidden] { display: none !important; }
+
+/* Knoppen */
+.btn {
+  display: flex; align-items: center; justify-content: center; gap: .5rem;
+  width: 100%; min-height: 56px; padding: .6rem 1rem;
+  font: inherit; font-weight: 600; text-align: center; text-decoration: none;
+  color: var(--green-dark); background: var(--card);
+  border: 2px solid var(--green); border-radius: 14px;
+  cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.btn.primary { min-height: 64px; font-size: 1.15rem; color: #fff; background: var(--green); }
+.btn.danger { color: var(--warn); border-color: var(--warn); }
+.btn.plain { border-color: var(--line); color: var(--ink); }
+.btn:active { transform: scale(.985); }
+.btn[disabled] { opacity: .55; }
+.btn-row { display: flex; gap: 12px; }
+.stack > * + * { margin-top: 12px; }
+
+/* Indeling: vaste kop, kaart, inhoud, tabs */
+.topbar {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 30;
+  min-height: calc(var(--top-h) + var(--safe-t)); padding: var(--safe-t) 12px 0;
+  display: flex; align-items: center; gap: 8px;
+  background: var(--green); color: #fff;
+}
+.topbar h1 { font-size: 1.25rem; flex: 1; }
+.topbar .back {
+  min-height: 56px; min-width: 56px; padding: 0 14px 0 6px;
+  font: inherit; font-weight: 600; color: #fff; background: none; border: 0;
+}
+.content {
+  padding: calc(var(--top-h) + var(--safe-t) + 14px) 14px calc(var(--tabs-h) + var(--safe-b) + 20px);
+  max-width: 640px; margin: 0 auto; outline: none;
+}
+.tabs {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+  height: calc(var(--tabs-h) + var(--safe-b)); padding-bottom: var(--safe-b);
+  display: flex; background: var(--card); border-top: 1px solid var(--line);
+}
+.tabs a {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  font-weight: 600; text-decoration: none; color: var(--muted);
+}
+.tabs a .tab-icon { font-size: 1.5rem; line-height: 1.1; }
+.tabs a.active { color: var(--green-dark); background: var(--green-soft); box-shadow: inset 0 4px 0 var(--green); }
+
+.map { position: fixed; left: 0; right: 0; z-index: 1; display: none; background: #e8e6df; }
+.map-buttons { position: fixed; right: 12px; z-index: 20; display: none; flex-direction: column; gap: 10px; }
+.map-buttons button {
+  min-width: 56px; min-height: 56px; padding: 0 12px; font: inherit; font-weight: 600;
+  color: var(--ink); background: var(--card); border: 2px solid var(--line); border-radius: 14px;
+  box-shadow: 0 2px 6px rgba(0,0,0,.25);
+}
+.map-hint {
+  position: fixed; left: 12px; right: 12px; bottom: calc(var(--tabs-h) + var(--safe-b) + 28px);
+  padding: 10px 14px; border-radius: 14px; background: rgba(255,255,255,.95); color: var(--ink);
+  box-shadow: 0 2px 8px rgba(0,0,0,.25); pointer-events: none;
+}
+.notice .btn-row { margin-top: 10px; }
+.notice .btn-row .btn { margin-top: 0; }
+.walk { display: none; }
+
+/* Kaart-tab: kaart vult het scherm */
+body[data-view="kaart"] .map { display: block; top: calc(var(--top-h) + var(--safe-t)); bottom: calc(var(--tabs-h) + var(--safe-b)); }
+body[data-view="kaart"] .content { display: none; }
+body[data-view="kaart"] .map-buttons { display: flex; top: calc(var(--top-h) + var(--safe-t) + 12px); }
+
+/* Routedetail en voorstellen: kaart bovenin, inhoud eronder */
+body[data-view="route"] .map, body[data-view="voorstellen"] .map {
+  display: block; top: calc(var(--top-h) + var(--safe-t)); height: 38vh;
+}
+body[data-view="route"] .content, body[data-view="voorstellen"] .content {
+  padding-top: calc(var(--top-h) + var(--safe-t) + 38vh + 14px);
+  padding-bottom: calc(var(--safe-b) + 24px);
+}
+body[data-view="route"] .tabs, body[data-view="voorstellen"] .tabs,
+body[data-view="wandel"] .tabs, body[data-view="maak"] .tabs { display: none; }
+body[data-view="maak"] .content { padding-bottom: calc(var(--safe-b) + 24px); }
+
+/* Wandelmodus: kaart vult het scherm, balken eroverheen */
+body[data-view="wandel"] .topbar, body[data-view="wandel"] .content { display: none; }
+body[data-view="wandel"] .map { display: block; top: 0; bottom: 0; }
+body[data-view="wandel"] .walk { display: block; }
+.walk-top {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 25;
+  padding: calc(var(--safe-t) + 10px) 14px 10px; background: var(--green); color: #fff;
+}
+.walk-top .big { font-size: 1.5rem; font-weight: 700; line-height: 1.2; }
+.walk-top .small { font-size: 1rem; opacity: .95; }
+.walk-alert {
+  position: fixed; left: 10px; right: 10px; z-index: 26; top: calc(var(--safe-t) + 92px);
+  padding: 14px; border-radius: 14px; background: var(--warn); color: #fff;
+  box-shadow: 0 4px 14px rgba(0,0,0,.35);
+}
+.walk-alert strong { display: block; font-size: 1.2rem; margin-bottom: 10px; }
+.walk-alert .btn { color: var(--warn); border-color: #fff; background: #fff; }
+.walk-note {
+  position: fixed; left: 10px; right: 10px; z-index: 24; top: calc(var(--safe-t) + 92px);
+  padding: 12px 14px; border-radius: 14px; background: #fff7d6; color: var(--ink);
+  border: 2px solid #b98900; box-shadow: 0 2px 8px rgba(0,0,0,.2);
+}
+.walk-bottom {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 25;
+  padding: 12px 14px calc(var(--safe-b) + 14px); background: var(--card);
+  border-top: 1px solid var(--line); box-shadow: 0 -4px 14px rgba(0,0,0,.15);
+}
+.walk-next { display: flex; align-items: center; gap: 10px; min-height: 48px; margin-bottom: 10px; font-weight: 600; }
+.walk-next .poi-icon { flex: none; }
+.poi-card {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 28; max-height: 70vh; overflow-y: auto;
+  padding: 16px 16px calc(var(--safe-b) + 16px); background: var(--card);
+  border-radius: 20px 20px 0 0; box-shadow: 0 -6px 24px rgba(0,0,0,.35);
+}
+.poi-card .head { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+.poi-card .label { color: var(--muted); }
+.poi-card p { margin: 8px 0; }
+
+/* Lijsten en kaartjes */
+.field { display: block; margin-bottom: 14px; }
+.field > span { display: block; font-weight: 600; margin-bottom: 6px; }
+select {
+  width: 100%; min-height: 56px; padding: 0 44px 0 14px; font: inherit; color: var(--ink);
+  background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='10'%3E%3Cpath d='M1 1l7 7 7-7' fill='none' stroke='%231b1b1b' stroke-width='2.5'/%3E%3C/svg%3E") no-repeat right 16px center;
+  border: 2px solid var(--line); border-radius: 14px; -webkit-appearance: none; appearance: none;
+}
+.chips { display: flex; gap: 10px; margin-bottom: 16px; }
+.chip {
+  flex: 1; min-height: 56px; padding: 4px 6px; font: inherit; font-weight: 600; line-height: 1.15;
+  color: var(--ink); background: var(--card); border: 2px solid var(--line); border-radius: 14px;
+}
+.chip small { display: block; font-weight: 400; font-size: .85rem; color: var(--muted); }
+.chip[aria-pressed="true"] { color: #fff; background: var(--green); border-color: var(--green); }
+.chip[aria-pressed="true"] small { color: #fff; }
+
+.card {
+  display: block; width: 100%; margin-bottom: 12px; padding: 14px 16px; text-align: left;
+  font: inherit; color: var(--ink); text-decoration: none;
+  background: var(--card); border: 1px solid var(--line); border-radius: 16px;
+  box-shadow: 0 1px 3px rgba(0,0,0,.08);
+}
+.card h3 { font-size: 1.2rem; margin-bottom: 2px; }
+.card .facts { font-weight: 600; }
+.card .where { color: var(--muted); }
+.card .icons { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.card.selected { border: 3px solid var(--route); }
+.count { color: var(--muted); margin: 0 0 10px; }
+.empty { padding: 24px 8px; text-align: center; color: var(--muted); }
+.loading { padding: 40px 0; text-align: center; }
+.notice { padding: 14px 16px; margin-bottom: 14px; border-radius: 14px; background: var(--green-soft); border: 1px solid #b9d3c2; }
+.notice.warn { background: var(--warn-soft); border-color: #e9b5b0; }
+.notice .btn { margin-top: 10px; }
+.section-title { margin: 22px 0 10px; }
+.source { margin-top: 22px; font-size: .9rem; color: var(--muted); }
+.facts-big { font-size: 1.2rem; font-weight: 600; margin: 4px 0 2px; }
+
+.poi-list { list-style: none; margin: 0; padding: 0; }
+.poi-list li + li { border-top: 1px solid var(--line); }
+.poi-row {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 8px 2px;
+  font: inherit; text-align: left; color: var(--ink); background: none; border: 0;
+}
+.poi-row .name { flex: 1; }
+.poi-row .name small { display: block; color: var(--muted); }
+.poi-row .at { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.poi-nr { flex: none; width: 1.6rem; text-align: right; font-weight: 700; color: var(--muted); }
+.poi-icon {
+  flex: none; width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center;
+  font-size: 1.35rem; background: var(--green-soft); border-radius: 50%;
+}
+
+/* Kaartmarkeringen */
+.marker { display: flex; align-items: center; justify-content: center; border-radius: 50%; }
+.marker-poi { width: 34px; height: 34px; font-size: 19px; background: #fff; border: 2px solid var(--green); box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+.marker-poi.small { width: 22px; height: 22px; font-size: 12px; border-width: 1px; opacity: .9; }
+.marker-poi.focus { border-color: var(--route); border-width: 4px; }
+.marker-start { width: 34px; height: 34px; font-weight: 700; color: #fff; background: #1b7f3b; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+.marker-end { width: 30px; height: 30px; color: #fff; background: #1b1b1b; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+.marker-me { width: 26px; height: 26px; background: #1a73e8; border: 4px solid #fff; box-shadow: 0 0 0 2px #1a73e8, 0 2px 6px rgba(0,0,0,.5); }
+.marker-arrow { color: var(--route); font-size: 20px; font-weight: 900; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; }
+.leaflet-container { font: inherit; }
+.leaflet-control-attribution { font-size: 11px; }
+.leaflet-bar a { width: 44px !important; height: 44px !important; line-height: 44px !important; font-size: 24px !important; }
+
+/* Venster over het scherm */
+.modal { position: fixed; inset: 0; z-index: 50; display: flex; align-items: flex-end; justify-content: center; background: rgba(0,0,0,.5); }
+.modal .box {
+  width: 100%; max-width: 560px; max-height: 88vh; overflow-y: auto;
+  padding: 20px 18px calc(var(--safe-b) + 18px); background: var(--card); border-radius: 20px 20px 0 0;
+}
+.modal h2 { margin-bottom: 10px; }
+.modal p, .modal ol { margin: 0 0 12px; }
+.modal ol { padding-left: 1.4rem; }
+.modal ol li { margin-bottom: 8px; }
+
+.offline { position: fixed; top: 0; left: 0; right: 0; z-index: 40; padding: calc(var(--safe-t) + 6px) 12px 6px; background: #3a3a3a; color: #fff; font-size: .95rem; text-align: center; }
+body.is-offline .topbar { padding-top: calc(var(--safe-t) + 34px); min-height: calc(var(--top-h) + var(--safe-t) + 34px); }
+body.is-offline .content { padding-top: calc(var(--top-h) + var(--safe-t) + 48px); }
+.spinner { width: 28px; height: 28px; margin: 0 auto 12px; border: 4px solid var(--green-soft); border-top-color: var(--green); border-radius: 50%; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } .btn:active { transform: none; } }
+
+body[data-view="wandel"] .leaflet-control-zoom { display: none; }
+body[data-view="wandel"] .leaflet-bottom { bottom: 190px; }

@@ -40,7 +40,7 @@ Elke wijziging maak je lokaal, test je in de browser, en push je naar GitHub. Gi
    - "Voeg een zoekveld toe boven de routelijst."
    - "De S- en E-markers zijn te klein op mijn telefoon, maak ze groter."
 
-3. **Test lokaal in de browser.** Open `index.html` en ververs hard (Ctrl+F5) na elke wijziging. Zie je iets dat niet klopt? Vertel het Claude, die past het aan.
+3. **Test lokaal in de browser.** Start `python3 -m http.server 8765`, open http://localhost:8765 en ververs hard (Ctrl+F5) na elke wijziging. Zie je iets dat niet klopt? Vertel het Claude, die past het aan.
 
 4. **Push naar GitHub.** Als het werkt, zeg: *"commit en push naar GitHub"*. Claude doet de rest. Na 1–2 minuten is de live site bijgewerkt.
 
@@ -60,12 +60,19 @@ Elke wijziging maak je lokaal, test je in de browser, en push je naar GitHub. Gi
 
 | Bestand | Wat erin staat |
 |---|---|
-| `index.html` | Structuur van de pagina (header, tabs, kaart-div, formulier) |
-| `style.css` | Uiterlijk (kleuren, layout, responsive) |
-| `app.js` | Alle logica (kaart, Overpass, eigen routes, markers) |
-| `docs/superpowers/specs/` | Oorspronkelijke ontwerp-specificatie |
-| `docs/superpowers/plans/` | Implementatie-plan (stap voor stap) |
+| `index.html` | Structuur van de pagina (kop, kaart, tabs) |
+| `css/app.css` | Uiterlijk (kleuren, maten, indeling per scherm) |
+| `js/app.js` | Schermen, kaart en wandelmodus |
+| `js/geo.js`, `js/walk.js`, `js/score.js` | Rekenwerk zonder scherm, met tests in `tests-js/` |
+| `js/generator.js` | "Maak zelf een rondje" via BRouter |
+| `js/store.js` | Wat op het toestel bewaard wordt |
+| `sw.js` | Zorgt dat de app zonder internet werkt. Verhoog `VERSION` bij elke wijziging aan de app |
+| `data/*.json` | Routes, punten onderweg en plaatsen. Gemaakt door `build-data/` |
+| `build-data/` | Scripts die de data ophalen uit OpenStreetMap en het rijksmonumentenregister |
+| `docs/superpowers/specs/` | Ontwerpen |
+
+Lokaal testen gaat via een webserver (`python3 -m http.server 8765`), niet meer door `index.html` te openen.
 
 ## Kosten
 
-Nul euro, structureel. GitHub Pages + OpenStreetMap + OpenTopoMap + Overpass + Nominatim zijn allemaal gratis binnen normaal gebruik.
+Nul euro, structureel. GitHub Pages, OpenStreetMap, PDOK en BRouter zijn allemaal gratis binnen normaal gebruik.

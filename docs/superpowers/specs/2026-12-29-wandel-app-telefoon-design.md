@@ -1,7 +1,7 @@
 # Wandel-app voor de telefoon: ontwerp
 
 **Datum:** 2026-12-29
-**Status:** ontwerp, wacht op akkoord
+**Status:** akkoord op 2026-12-29, gebouwd
 **Vervangt:** de desktop-opzet uit de ontwerpen van 2026-04-11 en 2026-05-09
 
 ## Doel
@@ -137,7 +137,7 @@ Kaart bovenin met de lijn, daaronder een blad met een zichtbare sluitknop.
 
 ### Kaart
 
-Alle routes als dunne lijnen op de kaart, de eigen positie, POI's gebundeld onder zoomniveau 15. Tik op een lijn opent het routedetail. Knop voor luchtfoto.
+Alle routes als dunne lijnen op de kaart, de eigen positie, POI's zichtbaar vanaf zoomniveau 15. Tik op een lijn opent het routedetail. Knop voor luchtfoto.
 
 ### Bewaard
 
@@ -198,9 +198,18 @@ Tekst per POI: naam, categorie, en waar aanwezig openingstijden en een korte bes
 
 ## Generator
 
-1. De app vraagt BRouter (`brouter.de`, profiel `hiking-beta`, `engineMode=4`) om rondjes in 8 startrichtingen.
-2. `roundTripDistance` is een straal en geen lengte (testaanroep: 3.000 m gaf 22,7 km). De app begint op doelafstand gedeeld door 7 en stelt per richting één keer bij als de lengte meer dan 15% afwijkt.
-3. Elk rondje krijgt een score. De app toont de beste drie die onderling genoeg verschillen.
+Bijgesteld tijdens de bouw op 2026-12-29, op basis van metingen.
+
+De kant-en-klare rondjes van BRouter (`engineMode=4`) vallen tegen: bij Beesd liep 23% tot 92% van elk rondje heen en terug over hetzelfde pad. Drie punten op een cirkel gaf 21% tot 93%. De server weigert bovendien verzoeken bij meer dan een paar tegelijk.
+
+De hoofdmethode is daarom:
+
+1. Voor 6 richtingen berekent de app een heenweg naar een punt op afstand.
+2. De terugweg krijgt drie versperringen op de heenweg (`nogos`), zodat BRouter een ander pad zoekt.
+3. De lengte valt eerst te lang uit; de app stelt de afstand tot het punt hooguit twee keer bij.
+4. Elk rondje krijgt een score. De app toont de beste drie die onderling minder dan 60% overlappen.
+
+Gemeten bij Beesd, Tricht, Geldermalsen en Haaften (3 tot 10 km): 0% tot 21% dubbel gelopen, 12 tot 37 seconden rekentijd, twee verzoeken tegelijk.
 
 | Criterium | Richting |
 |---|---|
@@ -209,22 +218,22 @@ Tekst per POI: naam, categorie, en waar aanwezig openingstijden en een korte bes
 | Aantal POI's langs de lijn, bankjes tellen licht | hoger is beter |
 | Aandeel dat over een bestaande route uit de bibliotheek loopt | hoger is beter |
 
-4. Geeft BRouter geen bruikbaar rondje, dan valt de app terug op de huidige methode (drie punten op een cirkel, `app.js:1108`).
+Levert de hoofdmethode minder dan twee rondjes op, dan vult de app aan met `engineMode=4`, en daarna met de cirkelmethode.
 
-Als de voorstellen na proeflopen tegenvallen is de vervolgstap een eigen padennetwerk in de app (bouwwijze A). Dat is een apart ontwerp.
+Een eigen padennetwerk in de app (bouwwijze A) blijft de vervolgstap als de voorstellen na proeflopen tegenvallen. Dat is een apart ontwerp.
 
 ## Offline
 
 - Een service worker bewaart bij het eerste bezoek de app zelf, de bibliotheken en alle bestanden in `data/`.
 - Kaarttegels worden bewaard zodra ze bekeken zijn, met een bovengrens, oudste eerst weg.
-- Bewaarde routes en een lopende wandeling staan in IndexedDB.
+- Bewaarde routes en een lopende wandeling staan in localStorage. Afwijking van het eerste ontwerp (IndexedDB): de gegevens zijn klein, en de regels van iOS voor wissen gelden voor beide gelijk.
 - De routes uit de oude app (localStorage-sleutel `wandelen-westbetuwe-routes`) worden eenmalig overgenomen naar Bewaard. De oude sleutel blijft staan. Op iOS heeft een app op het beginscherm eigen opslag, los van Safari: routes die in een Safari-tab zijn opgeslagen komen dus niet mee. Daar komt geen aparte overdracht voor (eigen keuze, zie open punten).
 - Een balk meldt wanneer er geen verbinding is en zegt wat nog werkt.
 
 ## Techniek
 
 - Vanilla JS in losse modules (`<script type="module">`), geen bouwstap.
-- Leaflet 1.9 blijft. Erbij: Leaflet.markercluster en leaflet-locatecontrol. Alle drie als bestand in `vendor/`, zodat de app zonder CDN start.
+- Leaflet 1.9 blijft, als bestand in `vendor/`, zodat de app zonder CDN start. De eigen positie en het tonen van POI's vanaf zoomniveau 15 zijn zelf gebouwd; extra bibliotheken bleken niet nodig.
 - Kaart: PDOK BRT Achtergrondkaart, met PDOK Luchtfoto als tweede laag.
 - Web-app-manifest met naam, iconen en `display: standalone`.
 - Rekenwerk (afstand tot de lijn, voortgang, POI-koppeling, score) in modules zonder DOM, met tests.

@@ -2,12 +2,41 @@
 
 **Live:** https://tymen4.github.io/wandelen-westbetuwe/
 
-Kleine web-app om wandelroutes in de gemeente West Betuwe te bekijken en eigen rondjes op te slaan.
+Wandel-app voor op de telefoon: routes in en rond de gemeente West Betuwe, met punten onderweg en een wandelmodus die je positie op de route volgt.
 
-- Bestaande routes komen uit OpenStreetMap (via Overpass).
-- Eigen routes worden bewaard in de browser (localStorage).
-- Geheel gratis, gehost op GitHub Pages.
+- 79 routes uit OpenStreetMap, 3.408 punten onderweg (bankjes, horeca, kerken, molens, forten, voetveren, rijksmonumenten).
+- Wandelmodus: positie op de lijn, resterende afstand, melding bij een punt onderweg en bij afwijken van de route.
+- Routes en punten werken zonder internet. De kaart bewaart wat al bekeken is.
+- "Maak zelf een rondje" van 3, 5, 8 of 10 km (heeft internet nodig).
+- Geen account, geen kosten. Gehost op GitHub Pages.
 
-## Lokaal openen
+## Op de iPhone
 
-Open `index.html` direct in je browser. Geen build-stap, geen installatie.
+Open de site in Safari, tik op Deel en kies "Zet op beginscherm". Zonder dat wist Safari de bewaarde gegevens als de app 7 dagen niet gebruikt is.
+
+Tijdens het wandelen moet het scherm aan blijven: een web-app krijgt geen locatie met het scherm uit.
+
+## Lokaal draaien
+
+```bash
+python3 -m http.server 8765
+# open http://localhost:8765
+```
+
+Geen bouwstap. `index.html` rechtstreeks openen werkt niet, omdat de app modules en JSON laadt.
+
+## Tests
+
+```bash
+node --test tests-js/*.test.mjs                 # rekenmodules
+cd build-data && python -m pytest tests         # dataverwerking
+node tests-e2e/smoke.cjs http://localhost:8765  # telefoonbrowser met nagebootste locatie (Playwright)
+```
+
+## Data verversen
+
+Zie `build-data/README.md`.
+
+## Bronnen
+
+Routes en punten: © OpenStreetMap-bijdragers (ODbL). Rijksmonumenten: Rijksdienst voor het Cultureel Erfgoed (CC BY 4.0). Kaart en luchtfoto: Kadaster / PDOK (CC BY 4.0). Rondjes op maat: BRouter.
