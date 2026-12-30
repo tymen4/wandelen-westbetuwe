@@ -134,3 +134,31 @@ def build_seen(raw):
                 groups[group] = names
         months[str(month)] = groups
     return months
+
+
+def build_species(cache, raw_seen, photo_exists):
+    """Het natuurboekje: per soort naam, groep, tekst, foto met maker en licentie, en de maanden waarin hij in de lijst staat.
+
+    `cache` is cache/species.json, `raw_seen` is cache/seen.json, `photo_exists(key)` zegt of de foto er is.
+    """
+    months = {}
+    for month, groups in (raw_seen.get("months") or {}).items():
+        for rows in groups.values():
+            for row in rows:
+                months.setdefault(str(row["key"]), set()).add(int(month))
+    out = []
+    for key, e in cache.items():
+        if key not in months or e.get("group") not in GROUP_ORDER:
+            continue
+        name = clean_name(e.get("name", ""))
+        if not name or len(name) > MAX_NAME:
+            continue
+        sp = {"id": key, "name": name, "sci": e.get("sci", ""), "group": e["group"], "months": sorted(months[key])}
+        if e.get("text") and str(e.get("url", "")).startswith("https://nl.wikipedia.org/wiki/"):
+            sp["text"], sp["textUrl"] = e["text"], e["url"]
+        photo = e.get("photo")
+        if photo and photo_exists(key) and str(photo.get("page", "")).startswith("https://www.inaturalist.org/photos/"):
+            sp["photo"] = {"by": photo.get("by", ""), "license": photo["license"], "page": photo["page"]}
+        out.append(sp)
+    out.sort(key=lambda sp: (GROUP_ORDER.index(sp["group"]), sp["name"]))
+    return out

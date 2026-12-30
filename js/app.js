@@ -5,8 +5,9 @@ import { createWalk, muteOffRoute, nextPoi, snapshot, update as updateWalk } fro
 import { generateLoops } from './generator.js';
 import { decodeNetwork } from './network.js';
 import { generateLocalLoops } from './loops.js';
+import { cleanBook, FIND_KIND, groupPage, groupsOf, monthsText, photoCredit } from './book.js';
 import { buildQuest, cleanQuest, monumentKinds, questScore, treeSpecies } from './quest.js';
-import { cleanSeen, hoursText, seenFor, transitUrl } from './seen.js';
+import { cleanSeen, hoursText, SEEN_GROUPS, seenFor, transitUrl } from './seen.js';
 import { parseWeather, weatherUrl } from './weather.js';
 import { entryFor, formatDay, summarize as summarizeLog, timesWalked } from './journal.js';
 import { canSpeak, isSpeaking, prime as primeSpeech, speak, stopSpeaking } from './speech.js';
@@ -69,6 +70,7 @@ async function loadData() {
   state.questKinds = monumentKinds(state.pois);
   state.treeSpecies = treeSpecies(state.pois);
   // De soortenlijst is een extra: zonder dat bestand werkt de rest gewoon
+  fetch('data/species.json').then((r) => (r.ok ? r.json() : null)).then((raw) => { state.book = cleanBook(raw); if (BOOK_NATURE.includes(document.body.dataset.view)) render(); }).catch(() => {});
   fetch('data/seen.json').then((r) => (r.ok ? r.json() : null)).then((raw) => { state.seen = cleanSeen(raw); showSeen(); }).catch(() => {});
   state.places = places.places.filter((q) => q && typeof q.name === 'string' && point(q.lat, q.lng) && q.inside && q.kind !== 'hamlet');
   if (!state.places.some((p) => p.name === state.place) && state.place !== 'Bij mij') state.place = 'Geldermalsen';
@@ -286,9 +288,9 @@ function onPosition(pos, accuracy) {
 
 function locationHelp(err) {
   if (err && err.code === 1) {
-    return 'De app mag je locatie niet zien. Open Instellingen, kies Privacy, dan Locatievoorzieningen, en zet locatie aan voor Safari of voor deze app.';
+    return 'De app mag je locatie niet zien. Open Instellingen. Kies Privacy. Kies Locatievoorzieningen. Zet locatie aan voor Safari of voor deze app.';
   }
-  return 'Je locatie is nu niet te bepalen. Ga even buiten staan met vrij zicht op de lucht en probeer het opnieuw.';
+  return 'De app vindt je locatie niet. Ga buiten staan. Probeer het opnieuw.';
 }
 
 // ---------- Schermen ----------
@@ -334,6 +336,8 @@ function render() {
     case 'gelopen': return renderJournal();
     case 'vondsten': return renderFinds();
     case 'zoekkaart': return renderCard();
+    case 'natuur': return renderNature(safeDecode(arg || ''));
+    case 'soort': return renderSpecies(safeDecode(arg || ''));
     case 'route': return renderRoute(safeDecode(arg || ''));
     case 'maak': return renderMake();
     case 'voorstellen': return renderProposals();
@@ -356,15 +360,16 @@ function journal() {
 const nlKm = (v) => `${String(v).replace('.', ',')} km`;
 
 // De drie schermen van het dagboek, met bovenaan de keuze ertussen
-const BOOK_VIEWS = ['gelopen', 'vondsten', 'zoekkaart'];
+const BOOK_VIEWS = ['gelopen', 'vondsten', 'zoekkaart', 'natuur', 'soort'];
+const BOOK_NATURE = ['natuur', 'soort'];
 const bookNav = (view) => `<div class="chips book-nav" role="group" aria-label="Dagboek">
-  ${[['gelopen', 'Gelopen'], ['vondsten', 'Vondsten'], ['zoekkaart', 'Zoekkaart']].map(([v, label]) => `<a class="chip" href="#/${v}" aria-current="${v === view}">${label}</a>`).join('')}</div>`;
+  ${[['gelopen', 'Gelopen'], ['vondsten', 'Vondsten'], ['zoekkaart', 'Zoekkaart'], ['natuur', 'Natuurboekje']].map(([v, label]) => `<a class="chip" href="#/${v}" aria-current="${v === view}">${label}</a>`).join('')}</div>`;
 
 function renderJournal() {
   setView('gelopen', { title: 'Dagboek' });
   const { log, sum } = journal();
   if (!log.length) {
-    $('#content').innerHTML = `${bookNav('gelopen')}<p class="empty">Nog geen wandelingen.<br>Start een wandeling: de app schrijft hem hier vanzelf bij.</p>
+    $('#content').innerHTML = `${bookNav('gelopen')}<p class="empty">Nog geen wandelingen.<br>Start een wandeling. De app schrijft de wandeling hier op.</p>
       <a class="btn primary" href="#/routes">Naar de routes</a>`;
     return;
   }
@@ -416,11 +421,10 @@ async function renderFinds() {
     <button class="btn primary" data-action="find-new">📷 Nieuwe vondst</button>
     ${finds.length
     ? `<p style="margin:14px 0 8px">${finds.length === 1 ? '1 vondst' : `${finds.length} vondsten`}</p><div class="find-grid">${grid}</div>`
-    : '<p class="empty">Nog geen vondsten.<br>Maak onderweg een foto van iets moois of bijzonders. Hij komt hier te staan, met de dag en de plek.</p>'}
-    ${seenFor(state.seen) ? `<button class="btn" data-action="seen" style="margin-top:14px">🐦 Vaak gezien in ${seenFor(state.seen).month}</button>` : ''}
+    : '<p class="empty">Nog geen vondsten.<br>Maak onderweg een foto. De foto komt hier te staan, met de dag en de plek.</p>'}
     <h3 class="section-title">Meer speuren</h3>
     <div class="stack">${MORE.map(([what, app, url]) => `<a class="btn more" href="${url}" target="_blank" rel="noopener">${what}<small>${app} in de App Store</small></a>`).join('')}</div>
-    <p class="source">Vondsten staan alleen op dit toestel. Ze gaan nergens heen, tenzij je er zelf een deelt.</p>`;
+    <p class="source">Je vondsten staan alleen op deze telefoon.</p>`;
 }
 
 async function renderCard() {
@@ -435,8 +439,49 @@ async function renderCard() {
   $('#content').innerHTML = `${bookNav('zoekkaart')}
     <h2>Zoekkaart ${esc(card.title)}</h2>
     <p class="score">${card.found} van ${card.total} gevonden</p>
-    ${card.complete ? '<p class="goal">🎉 De kaart is vol! Volgend seizoen komt er een nieuwe.</p>' : '<p>Zie je er een onderweg? Tik op het vakje en maak een foto.</p>'}
+    ${card.complete ? '<p class="goal">🎉 De kaart is vol. Volgend seizoen komt er een nieuwe kaart.</p>' : '<p>Zie je er een? Tik op het vakje. Maak een foto.</p>'}
     <div class="card-grid">${tiles}</div>`;
+}
+
+// ---------- Natuurboekje ----------
+
+const speciesTile = (sp) => `<a class="species-tile" href="#/soort/${sp.id}">
+  ${sp.photo ? `<img src="${esc(sp.photo.src)}" alt="" loading="lazy">` : `<span class="no-thumb" aria-hidden="true">${SEEN_GROUPS[sp.group][0]}</span>`}
+  <span class="cap">${esc(sp.name)}</span></a>`;
+
+function renderNature(arg) {
+  setView('natuur', { title: 'Dagboek' });
+  const groups = groupsOf(state.book);
+  if (!groups.length) {
+    $('#content').innerHTML = `${bookNav('natuur')}<p class="empty">Het natuurboekje is er nu niet.<br>Zet internet aan. Open dit scherm opnieuw.</p>`;
+    return;
+  }
+  const group = groups.includes(arg) ? arg : (groups.includes(state.natureGroup) ? state.natureGroup : groups[0]);
+  state.natureGroup = group;
+  const page = groupPage(state.book, group);
+  $('#content').innerHTML = `${bookNav('natuur')}
+    <div class="chips group-chips" role="group" aria-label="Soort natuur">
+      ${groups.map((g) => `<a class="chip" href="#/natuur/${g}" aria-current="${g === group}"><span aria-hidden="true">${SEEN_GROUPS[g][0]}</span> ${SEEN_GROUPS[g][1]}</a>`).join('')}</div>
+    ${page.now.length ? `<h3 class="section-title">Vaak gezien in ${page.month}</h3><div class="species-grid">${page.now.map(speciesTile).join('')}</div>` : ''}
+    ${page.later.length ? `<h3 class="section-title">${page.now.length ? 'In andere maanden' : SEEN_GROUPS[group][1]}</h3><div class="species-grid">${page.later.map(speciesTile).join('')}</div>` : ''}
+    <p class="source">Bron: GBIF.org en Observation.org (CC BY-NC), Wikipedia (CC BY-SA), iNaturalist.</p>`;
+}
+
+function renderSpecies(id) {
+  const sp = state.book ? state.book.species.find((x) => x.id === id) : null;
+  if (!sp) return go('#/natuur');
+  setView('soort', { title: sp.name, back: `#/natuur/${sp.group}` });
+  state.natureGroup = sp.group;
+  const paragraphs = sp.text ? sp.text.split(/\n+/).filter(Boolean) : [];
+  $('#content').innerHTML = `
+    ${sp.photo ? `<figure class="species-photo"><img src="${esc(sp.photo.src)}" alt="${esc(sp.name)}">
+      <figcaption><a class="link" href="${esc(sp.photo.page)}" target="_blank" rel="noopener">${esc(photoCredit(sp.photo))}</a></figcaption></figure>` : ''}
+    <h2>${esc(sp.name)}</h2>
+    <p class="where"><em>${esc(sp.sci)}</em> · ${SEEN_GROUPS[sp.group][1].toLowerCase()}</p>
+    ${sp.months.length ? `<p class="done">Vaak gezien in ${esc(monthsText(sp.months))}.</p>` : ''}
+    ${paragraphs.map((t) => `<p class="species-text">${esc(t)}</p>`).join('')}
+    ${sp.text ? `${readButton(sp.text)}<p><a class="link" href="${esc(sp.textUrl)}" target="_blank" rel="noopener">Tekst: Wikipedia (CC BY-SA)</a></p>` : ''}
+    <button class="btn primary" data-action="find-new" data-kind="${FIND_KIND[sp.group]}" data-note="${esc(sp.name)}" style="margin-top:14px">📷 Ik zie deze. Maak een foto</button>`;
 }
 
 // Foto van de camera verkleinen tot een bewaarbaar formaat, met een klein plaatje voor de lijsten
@@ -482,7 +527,7 @@ async function onCameraFile(file) {
   try {
     small = await shrinkPhoto(file);
   } catch {
-    showModal(`<h2>Dat lukte niet</h2><p>De foto kon niet gelezen worden. Probeer het nog eens.</p><button class="btn primary" data-action="close-modal">Sluiten</button>`);
+    showModal(`<h2>Dat lukte niet</h2><p>De app kan de foto niet lezen. Maak de foto opnieuw.</p><button class="btn primary" data-action="close-modal">Sluiten</button>`);
     return;
   }
   // Tijdens een wandeling is de plek bekend. Daarbuiten één keer vragen, en hooguit zes seconden wachten:
@@ -492,10 +537,10 @@ async function onCameraFile(file) {
     try { pos = await Promise.race([currentPosition(), new Promise((_, no) => setTimeout(() => no(new Error('te laat')), 6000))]); } catch { pos = null; }
   }
   state.draft = {
-    ...small, kind: state.pendingKind || 'anders', note: '', item: state.pendingItem || null,
+    ...small, kind: state.pendingKind || 'anders', note: state.pendingNote || '', item: state.pendingItem || null,
     lat: pos ? pos[0] : null, lng: pos ? pos[1] : null, route: walk ? walk.route.saveName || walk.route.name : '',
   };
-  state.pendingItem = null;
+  state.pendingItem = null; state.pendingKind = null; state.pendingNote = '';
   showDraft();
 }
 
@@ -640,7 +685,7 @@ function renderRoute(id) {
     ${walkedLine(route)}
     <div id="weather" class="weather" hidden></div>
     ${ferries.map((f) => `<div class="notice ferry"><strong>⛴️ Op deze route ligt een pont${f.name && f.name !== 'Voetveer' ? `: ${esc(f.name)}` : ''}.</strong>
-      ${f.hours ? `<p>Vaart: ${esc(hoursText(f.hours))}</p><small>Volgens OpenStreetMap, kan verouderd zijn. Kijk voor vertrek of hij vaart.</small>` : '<p>De vaartijden zijn niet bekend. Kijk voor vertrek of hij vaart.</p>'}</div>`).join('')}
+      ${f.hours ? `<p>Vaart: ${esc(hoursText(f.hours))}</p>` : ''}</div>`).join('')}
     <div class="stack" style="margin-top:14px">
       <button class="btn primary" data-action="start-walk">Start wandeling</button>
       ${questFor(route, reversed) ? `<button class="btn quest" data-action="start-quest">🔎 Start speurtocht<small>${questFor(route, reversed).stops.length} vragen onderweg</small></button>` : ''}
@@ -654,8 +699,8 @@ function renderRoute(id) {
     <div id="seen" class="seen" hidden></div>
     <h3 class="section-title">Onderweg</h3>
     ${rows ? `<ul class="poi-list">${rows}</ul>` : '<p class="empty">Geen punten bekend langs deze route.</p>'}
-    ${monuments ? `<p class="where" style="margin-top:10px">🏛️ Ook ${monuments} rijksmonument${monuments > 1 ? 'en' : ''} langs de route. Ze staan klein op de kaart.</p>` : ''}
-    <p class="source">${route.kind === 'eigen' || isProposal ? 'Route berekend met BRouter. ' : ''}${esc(state.attribution)}. Rijksmonumenten: RCE (CC BY 4.0). Monumentale bomen: Bomenstichting (CC BY 4.0).</p>`;
+    ${monuments ? `<p class="where" style="margin-top:10px">🏛️ Langs de route: ${monuments} rijksmonument${monuments > 1 ? 'en' : ''}. Zie de kleine punten op de kaart.</p>` : ''}
+    <p class="source">Bron: ${esc(state.attribution)}, RCE, Bomenstichting.</p>`;
   showWeather(route);
   showSeen();
 }
@@ -665,19 +710,8 @@ function showSeen() {
   const box = document.getElementById('seen');
   const now = seenFor(state.seen);
   if (!box || !now) return;
-  box.innerHTML = `<button class="seen-row" data-action="seen"><strong>Vaak gezien in ${now.month}</strong><span>${esc(now.teaser)}</span><small>Tik voor de hele lijst</small></button>`;
+  box.innerHTML = `<a class="seen-row" href="#/natuur"><strong>Vaak gezien in ${now.month}</strong><span>${esc(now.teaser)}</span><small>Open het natuurboekje</small></a>`;
   box.hidden = false;
-}
-
-function showSeenList() {
-  const now = seenFor(state.seen);
-  if (!now) return;
-  showModal(`<h2>Vaak gezien in ${now.month}</h2>
-    <p>Deze soorten zijn in deze streek het vaakst gemeld in ${now.month}.</p>
-    ${now.groups.map((g) => `<h3 class="seen-group"><span aria-hidden="true">${g.icon}</span> ${g.label}</h3><p class="seen-names">${g.names.map(esc).join(', ')}</p>`).join('')}
-    <p class="source">Het is een telling van meldingen, geen belofte. Ook eitjes, sporen en geluiden tellen mee.<br>Bron: ${esc(now.attribution)}. Alleen voor niet-commercieel gebruik.</p>
-    <a class="btn more" href="https://apps.apple.com/nl/app/id1464543488" target="_blank" rel="noopener">Zelf iets herkennen<small>ObsIdentify in de App Store</small></a>
-    <button class="btn primary" data-action="close-modal" style="margin-top:10px">Sluiten</button>`);
 }
 
 function walkedLine(route) {
@@ -752,12 +786,12 @@ function showMenu() {
 function showHelp() {
   showModal(`<h2>Zo werkt de app</h2>
     <dl class="help">
-      <dt>🥾 Routes</dt><dd>Kies een plaats en een lengte. Tik op een route en dan op <strong>Start wandeling</strong>. Met <strong>Maak een rondje</strong> bedenkt de app een nieuwe route.</dd>
-      <dt>🚶 Onderweg</dt><dd>De blauwe stip ben jij. De app piept bij iets moois en waarschuwt als je van de route af bent. Met 📷 bewaar je een vondst.</dd>
-      <dt>🔎 Speurtocht</dt><dd>Bij sommige routes krijg je onderweg vragen. Aan het eind zie je je score.</dd>
-      <dt>🗺️ Kaart</dt><dd>Alle routes op één kaart. Zoom in om bankjes, cafés en bomen te zien.</dd>
-      <dt>♥ Bewaard</dt><dd>Routes die je wilt onthouden, en rondjes die je zelf hebt gemaakt.</dd>
-      <dt>📔 Dagboek</dt><dd>Wat je gelopen hebt, je vondsten, en de zoekkaart van dit seizoen.</dd>
+      <dt>🥾 Routes</dt><dd>Kies een plaats en een lengte. Tik op een route en dan op <strong>Start wandeling</strong>. Tik op <strong>Maak een rondje</strong> voor een nieuwe route.</dd>
+      <dt>🚶 Onderweg</dt><dd>De blauwe stip ben jij. De app piept bij een punt. De app waarschuwt als je van de route af bent. Tik op 📷 voor een foto.</dd>
+      <dt>🔎 Speurtocht</dt><dd>Sommige routes hebben vragen onderweg. Aan het eind zie je je score.</dd>
+      <dt>🗺️ Kaart</dt><dd>Alle routes op één kaart. Zoom in voor bankjes, cafés en bomen.</dd>
+      <dt>♥ Bewaard</dt><dd>Je bewaarde routes en je eigen rondjes.</dd>
+      <dt>📔 Dagboek</dt><dd>Je wandelingen, je vondsten, de zoekkaart en het natuurboekje.</dd>
     </dl>
     <button class="btn primary" data-action="menu">Terug naar het menu</button>`);
 }
@@ -765,15 +799,15 @@ function showHelp() {
 function showAbout() {
   showModal(`<h2>Over deze app</h2>
     <p>Wandelen in West Betuwe, versie ${APP_VERSION}.</p>
-    <p>Wat je loopt, bewaart en fotografeert staat alleen op dit toestel. Er gaat niets naar een server.</p>
+    <p>Je wandelingen, je routes en je foto's staan alleen op deze telefoon.</p>
     <p class="source" style="margin-top:8px">Routes en punten: ${esc(state.attribution)}. Rijksmonumenten: RCE (CC BY 4.0). Teksten: Wikipedia (CC BY-SA 4.0). Monumentale bomen: Bomenstichting (CC BY 4.0).
-      Kaart en luchtfoto: Kadaster, Beeldmateriaal Nederland (CC BY 4.0). Weer: Open-Meteo (CC BY 4.0). Vaak gezien: GBIF.org en Observation.org (CC BY-NC 4.0).</p>
+      Kaart en luchtfoto: Kadaster, Beeldmateriaal Nederland (CC BY 4.0). Weer: Open-Meteo (CC BY 4.0). Vaak gezien: GBIF.org en Observation.org (CC BY-NC 4.0). Foto's in het natuurboekje: iNaturalist, per foto de maker en de licentie.</p>
     <button class="btn primary" data-action="menu">Terug naar het menu</button>`);
 }
 
 function showFeedback(note = '') {
   showModal(`<h2>Vertel wat je ervan vindt</h2>
-    <p>Wat werkt niet, wat mis je, wat vind je fijn? Schrijf het hier. Daarna kies je zelf aan wie je het stuurt.</p>
+    <p>Schrijf hier je bericht. Tik op Verstuur. Kies daarna de ontvanger.</p>
     <label class="field"><span>Je bericht</span><textarea id="feedback-text" rows="5" maxlength="${MAX_FEEDBACK}"></textarea></label>
     ${note ? `<p class="goal" role="status">${esc(note)}</p>` : ''}
     <button class="btn primary" data-action="feedback-send">Verstuur</button>
@@ -802,7 +836,7 @@ function poiBody(poi) {
   if (typeof poi.fact === 'string' && poi.fact) {
     parts.push(`<div class="fact"><strong>Wist je dit?</strong><p>${esc(poi.fact)}</p>${readButton(poi.fact)}${factSource(poi)}</div>`);
   } else if (poi.text) parts.push(`<p>${esc(poi.text)}</p>`);
-  if (poi.hours) parts.push(`<p><strong>${poi.cat === 'veer' ? 'Vaart' : 'Open'}:</strong> ${esc(hoursText(poi.hours))}<br><small>Volgens OpenStreetMap, kan verouderd zijn.</small></p>`);
+  if (poi.hours) parts.push(`<p><strong>${poi.cat === 'veer' ? 'Vaart' : 'Open'}:</strong> ${esc(hoursText(poi.hours))}</p>`);
   if (safeUrl(poi.textSource)) parts.push(`<p><a class="link" href="${esc(poi.textSource)}" target="_blank" rel="noopener">Tekst: Wikipedia (CC BY-SA)</a></p>`);
   if (safeUrl(poi.url) && poi.url !== poi.factUrl) parts.push(`<p><a class="link" href="${esc(poi.url)}" target="_blank" rel="noopener">${poi.cat === 'monument' ? 'Bekijk in het monumentenregister' : 'Website'}</a></p>`);
   if (safeUrl(poi.monument) && poi.monument !== poi.factUrl) parts.push(`<p><a class="link" href="${esc(poi.monument)}" target="_blank" rel="noopener">Rijksmonument: bekijk in het register</a></p>`);
@@ -911,7 +945,7 @@ async function findLoops(start, onStatus) {
     }
   }
   if (!navigator.onLine) throw new Error(net ? 'buiten' : 'netwerk');
-  onStatus('<div class="spinner"></div>Deze plek ligt buiten West Betuwe. Rondjes zoeken via internet, dit duurt ongeveer een halve minuut.');
+  onStatus('<div class="spinner"></div>Deze plek ligt buiten West Betuwe. De app zoekt via internet. Dit duurt een halve minuut.');
   return generateLoops(start, targetM, state.pois, library, (done, total) => {
     onStatus(`<div class="spinner"></div>Rondjes zoeken: ${done} van ${total} richtingen bekeken.`);
   });
@@ -938,11 +972,11 @@ function setProposals(picked, fromName) {
 function makeErrorText(err) {
   if (err && err.geo) return locationHelp(err.geo);
   const code = err && err.message;
-  if (code === 'geen-rondje') return 'Hier is geen goed rondje van deze lengte te vinden. Kies een andere afstand of een andere plek.';
-  if (code === 'netwerk') return 'De paden konden niet geladen worden. Controleer de internetverbinding en probeer het opnieuw.';
-  if (code === 'buiten') return 'Deze plek ligt buiten West Betuwe. Daar kan de app alleen met internet een rondje maken.';
-  if (code === 'traag') return 'De rekenserver voor rondjes is nu te druk. Probeer het over een paar minuten opnieuw, of kies een vaste route.';
-  return 'De rekenserver voor rondjes is nu niet bereikbaar. Probeer het over een paar minuten opnieuw. De vaste routes werken wel.';
+  if (code === 'geen-rondje') return 'De app vindt hier geen rondje van deze lengte. Kies een andere afstand of een andere plek.';
+  if (code === 'netwerk') return 'De app kan de paden niet laden. Zet internet aan. Probeer het opnieuw.';
+  if (code === 'buiten') return 'Deze plek ligt buiten West Betuwe. Zet internet aan voor een rondje op deze plek.';
+  if (code === 'traag') return 'Rondjes maken lukt nu niet. Probeer het over een paar minuten opnieuw. Of kies een vaste route.';
+  return 'Rondjes maken lukt nu niet. Probeer het over een paar minuten opnieuw. De vaste routes werken wel.';
 }
 
 async function makeLoops() {
@@ -1284,7 +1318,7 @@ function paintWalk() {
     note = `<div class="walk-note">Je loopt de route andersom. Dat kan gewoon: de pijlen op de kaart zijn omgedraaid.
       <button class="btn plain" data-action="close-flip-note" style="margin-top:8px">Begrepen</button></div>`;
   } else if (walk.noWakeLock && !walk.wakeNoteClosed && !walk.cards.length) {
-    note = `<div class="walk-note">Het scherm kan vanzelf uitgaan. Zet in Instellingen bij Scherm en helderheid “Automatisch slot” op Nooit tijdens het wandelen.
+    note = `<div class="walk-note">Het scherm kan uitgaan. Open Instellingen. Kies Scherm en helderheid. Zet “Automatisch slot” op Nooit.
       <button class="btn plain" data-action="close-wake-note" style="margin-top:8px">Begrepen</button></div>`;
   }
   const alert = r && r.offRoute && !walk.state.muted
@@ -1380,7 +1414,7 @@ const actions = {
   },
   save: () => {
     const route = state.currentRoute;
-    const failed = () => showModal(`<h2>Bewaren lukt niet</h2><p>Dit toestel laat de app nu niets opslaan. Dat gebeurt in een privévenster van Safari, of als de opslag vol is.</p>
+    const failed = () => showModal(`<h2>Bewaren lukt niet</h2><p>De telefoon kan nu niets opslaan. Sluit het privévenster van Safari. Of maak ruimte vrij op de telefoon.</p>
       <button class="btn primary" data-action="close-modal">Sluiten</button>`);
     if (route.kind === 'voorstel') {
       // Een voorstel dat al bewaard is niet nog een keer opslaan
@@ -1437,7 +1471,6 @@ const actions = {
     if (on) speak('Gesproken meldingen staan aan.'); else stopSpeaking();
     paintWalk();
   },
-  seen: () => showSeenList(),
   menu: () => { if ($('#modal').hidden) state.menuFrom = document.body.dataset.view || ''; showMenu(); },
   help: () => showHelp(),
   about: () => showAbout(),
@@ -1458,7 +1491,7 @@ const actions = {
     if (navigator.share) {
       try {
         await navigator.share({ text });
-        showModal(`<h2>Dank je wel</h2><p>Je bericht is doorgegeven aan de app die je koos.</p><button class="btn primary" data-action="close-modal">Sluiten</button>`);
+        showModal(`<h2>Dank je wel</h2><p>Je bericht is verstuurd.</p><button class="btn primary" data-action="close-modal">Sluiten</button>`);
       } catch {
         // Deelvenster weggetikt: haar tekst blijft staan
         const again = $('#feedback-text');
@@ -1470,7 +1503,8 @@ const actions = {
   },
   'find-new': (el) => {
     state.pendingItem = el.dataset.item || null;
-    state.pendingKind = null;
+    state.pendingKind = Object.hasOwn(KINDS, el.dataset.kind) ? el.dataset.kind : null;
+    state.pendingNote = (el.dataset.note || '').slice(0, 200);
     const input = $('#camera');
     input.value = '';
     input.click();
@@ -1495,7 +1529,7 @@ const actions = {
     const ok = await addFind(meta, d.blob);
     if (!ok) {
       d.saving = false;
-      showModal(`<h2>Bewaren lukte niet</h2><p>Dit toestel laat de app nu geen foto's bewaren. Dat gebeurt in een privévenster, of als de opslag vol is.</p>
+      showModal(`<h2>Bewaren lukte niet</h2><p>De telefoon kan de foto nu niet opslaan. Sluit het privévenster van Safari. Of maak ruimte vrij op de telefoon.</p>
         <button class="btn primary" data-action="close-modal">Sluiten</button>`);
       return;
     }
@@ -1516,7 +1550,7 @@ const actions = {
   },
   'find-remove': (el) => {
     const id = el.dataset.id;
-    showModal(`<h2>Vondst verwijderen?</h2><p>De foto gaat van dit toestel af en komt niet terug.</p>
+    showModal(`<h2>Vondst verwijderen?</h2><p>De foto gaat van de telefoon af. Je krijgt de foto niet terug.</p>
       <button class="btn danger" data-action="find-remove-yes" data-id="${esc(id)}">Ja, verwijder</button>
       <button class="btn primary" data-action="close-modal" style="margin-top:12px">Nee, laat staan</button>`);
   },
@@ -1675,7 +1709,7 @@ function wire() {
 
 function showLoadError() {
   document.body.dataset.view = 'routes';
-  $('#content').innerHTML = `<div class="notice warn"><strong>De routes konden niet geladen worden.</strong> Controleer de internetverbinding.
+  $('#content').innerHTML = `<div class="notice warn"><strong>De app kan de routes niet laden.</strong> Zet internet aan.
     <button class="btn primary" data-action="reload" style="margin-top:12px">Opnieuw proberen</button></div>`;
 }
 

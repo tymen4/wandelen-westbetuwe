@@ -638,7 +638,7 @@ async function audit(page, view) {
     await page.selectOption('#make-from', 'Vanaf hier');
     await page.click('[data-action="make-go"]');
     await page.waitForSelector('#make-status .notice', { timeout: 40000 });
-    expect((await page.textContent('#make-status')).includes('rekenserver'), await page.textContent('#make-status'));
+    expect((await page.textContent('#make-status')).includes('Rondjes maken lukt nu niet'), await page.textContent('#make-status'));
     await context.unroute(/brouter\.de/);
   });
   await check('feitje bij een punt: tekst, bron en link, en geen feitje waar geen bron is', async () => {
@@ -861,7 +861,8 @@ async function audit(page, view) {
     await page.goto(`${BASE}/index.html#/route/osm-11914748`);   // Rondje Beesd/Linge: een pont en een boom
     await page.waitForSelector('[data-action="start-walk"]');
     const ferry = await page.textContent('.notice.ferry');
-    expect(ferry.includes('Op deze route ligt een pont') && /Vaart: |vaartijden zijn niet bekend/.test(ferry), `pontmelding: ${ferry.slice(0, 160)}`);
+    expect(ferry.includes('Op deze route ligt een pont') && ferry.includes('Vaart: '), `pontmelding: ${ferry.slice(0, 160)}`);
+    expect(!/verouderd|Volgens OpenStreetMap/.test(await page.textContent('#content')), 'voorbehoud op het routescherm');
     expect(!/\b(Mo|Tu|We|Th|Fr|Sa|Su|PH|off)\b/.test(ferry), `Engelse dagen in de vaartijden: ${ferry}`);
     const ov = await page.getAttribute('a[href*="travelmode=transit"]', 'href');
     expect(/^https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=51\.\d{5},5\.\d{5}&travelmode=transit$/.test(ov), `OV-link: ${ov}`);
@@ -871,14 +872,50 @@ async function audit(page, view) {
     expect((await page.textContent('.seen-row strong')) === `Vaak gezien in ${month}`, 'verkeerde maand');
     await audit(page, 'route met pont en vaak gezien');
     await shot(page, '31-route-natuur');
+    // De regel opent het natuurboekje
     await page.click('.seen-row');
-    await page.waitForSelector('#modal .seen-group');
-    const list = await page.textContent('#modal');
-    expect(list.includes('Vogels') && list.includes('GBIF.org') && list.includes('CC BY-NC') && list.includes('niet-commercieel'), 'lijst of bron ontbreekt');
-    expect((await page.locator('#modal .seen-group').count()) >= 2, 'minder dan twee groepen');
-    await audit(page, 'vaak gezien');
-    await shot(page, '32-vaak-gezien');
-    await page.click('#modal [data-action="close-modal"]');
+    await page.waitForSelector('.species-tile');
+    expect((await page.textContent('.section-title')) === `Vaak gezien in ${month}`, 'boekje opent niet op deze maand');
+    await page.waitForFunction(() => [...document.querySelectorAll('.species-tile img')].slice(0, 4).every((i) => i.complete && i.naturalWidth > 0));
+    expect(!/belofte|niet-commercieel|telling/.test(await page.textContent('#content')), 'voorbehoud in het boekje');
+    await audit(page, 'natuurboekje');
+    await shot(page, '32-natuurboekje');
+    const groups = await page.locator('.group-chips .chip').count();
+    expect(groups >= 4, `${groups} groepen`);
+    await page.click('.group-chips .chip[href="#/natuur/planten"]');
+    await page.waitForFunction(() => document.querySelector('.group-chips .chip[aria-current="true"]')?.getAttribute('href') === '#/natuur/planten');
+    await audit(page, 'natuurboekje planten');
+    await page.click('.group-chips .chip[href="#/natuur/vogels"]');
+    await page.waitForSelector('.species-tile:has-text("Buizerd")');
+    await page.click('.species-tile:has-text("Buizerd")');
+    await page.waitForSelector('.species-photo img');
+    await page.waitForFunction(() => { const i = document.querySelector('.species-photo img'); return i.complete && i.naturalWidth > 0; });
+    const sp = await page.textContent('#content');
+    expect(sp.includes('Buteo buteo') && sp.includes('De buizerd') && sp.includes('Vaak gezien in') && sp.includes('Tekst: Wikipedia (CC BY-SA)'), `soortpagina: ${sp.slice(0, 200)}`);
+    expect(/^Foto: .+, CC BY/.test(await page.textContent('.species-photo figcaption')), 'maker en licentie van de foto ontbreken');
+    expect((await page.getAttribute('.species-photo figcaption a', 'href')).startsWith('https://www.inaturalist.org/photos/'), 'link naar de foto');
+    expect((await page.textContent('.topbar h1')) === 'Buizerd', 'titel');
+    await audit(page, 'soort');
+    await shot(page, '33-soort');
+    // "Ik zie deze": de foto komt bij de vondsten, met de naam en de soort al ingevuld
+    const jpg = Buffer.from((await page.evaluate(() => { const c = document.createElement('canvas'); c.width = 800; c.height = 600; c.getContext('2d').fillRect(0, 0, 800, 600); return c.toDataURL('image/jpeg', 0.8).split(',')[1]; })), 'base64');
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-action="find-new"]')]);
+    await chooser.setFiles({ name: 'foto.jpg', mimeType: 'image/jpeg', buffer: jpg });
+    await page.waitForSelector('#modal [data-action="find-save"]');
+    expect((await page.inputValue('#find-note')) === 'Buizerd', 'naam niet ingevuld');
+    expect((await page.getAttribute('[data-action="find-kind"][data-kind="vogel"]', 'aria-pressed')) === 'true', 'soort vondst niet gekozen');
+    await page.click('[data-action="find-save"]');
+    await page.waitForFunction(() => document.querySelector('#modal').hidden);
+    await page.click('[data-action="back"]');
+    await page.waitForSelector('.group-chips .chip[aria-current="true"][href="#/natuur/vogels"]');
+    await page.goto(`${BASE}/index.html#/vondsten`); await page.waitForSelector('.find-tile');
+    expect((await page.textContent('.find-tile .cap')) === 'Buizerd', 'vondst uit het boekje staat niet in de lijst');
+    // Een soort die niet bestaat, en vijandige adressen
+    for (const hash of ['#/soort/999999999', '#/soort/%3Cimg%3E', '#/natuur/vissen', '#/natuur/__proto__']) {
+      await page.goto('about:blank'); await page.goto(`${BASE}/index.html${hash}`);
+      await page.waitForSelector('.species-tile');
+    }
+    await page.goto(`${BASE}/index.html#/route/osm-11914748`); await page.waitForSelector('.poi-row');
     // De boom in de lijst onderweg, met de tekst en de bron
     await page.click('.poi-row:has-text("Monumentale boom")');
     await page.waitForSelector('#modal .fact');
@@ -903,6 +940,16 @@ async function audit(page, view) {
     await g.page.waitForSelector('[data-action="start-walk"]');
     await g.page.waitForTimeout(300);
     expect(await g.page.locator('#seen').evaluate((el) => el.hidden), 'blok staat er met een kapot bestand');
+    // Zonder het boekje: een nette melding
+    const h = await open();
+    await h.context.route(/api\.open-meteo\.com/, (r) => r.abort());
+    await h.context.route(/data\/species\.json/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"species":[{"id":"x"}]}' }));
+    await h.page.goto(`${BASE}/index.html#/natuur`);
+    await h.page.waitForSelector('.book-nav');
+    await h.page.waitForTimeout(300);
+    expect((await h.page.textContent('.empty')).includes('Het natuurboekje is er nu niet'), 'geen melding zonder boekje');
+    expect(h.page.errors.length === 0, h.page.errors[0]);
+    await h.context.close();
     expect(g.page.errors.length === 0, g.page.errors[0]);
     await g.context.close();
     expect(page.errors.length === 0, page.errors[0]);
@@ -955,7 +1002,7 @@ async function audit(page, view) {
     await page.click('#modal [data-action="menu"]');
     await page.click('[data-action="about"]');
     const about = await page.textContent('#modal');
-    expect(about.includes('versie v') && about.includes('OpenStreetMap') && about.includes('CC BY-NC') && about.includes('alleen op dit toestel'), 'bronnen of versie ontbreken');
+    expect(about.includes('versie v') && about.includes('OpenStreetMap') && about.includes('CC BY-NC') && about.includes('iNaturalist') && about.includes('alleen op deze telefoon'), 'bronnen of versie ontbreken');
     await page.click('#modal [data-action="menu"]');
     // Feedback: leeg mag niet, daarna via het deelvenster
     await page.click('[data-action="feedback"]');

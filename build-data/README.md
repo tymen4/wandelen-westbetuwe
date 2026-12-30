@@ -7,6 +7,7 @@ cd build-data
 python fetch.py          # brondata naar cache/ (niet in git); --force haalt alles opnieuw op
 python facts_fetch.py    # bronnen voor de feitjes naar cache/: monumentenregister, Wikidata, Wikipedia
 python nature_fetch.py   # monumentale bomen, boomgaarden en veel gemelde soorten per maand (GBIF) naar cache/
+python species_fetch.py  # per soort een foto (iNaturalist) naar ../data/soorten/ en het begin van het Wikipedia-artikel naar cache/
 python build.py          # schrijft ../data/routes.json, pois.json (met feitjes), places.json
 python network_fetch.py  # alle begaanbare wegen en paden naar cache/
 python network_build.py  # schrijft ../data/network.json, het padennetwerk voor de rondjesmaker

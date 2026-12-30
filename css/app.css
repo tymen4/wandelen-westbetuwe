@@ -313,7 +313,8 @@ p.done { margin: 6px 0 0; }
 
 /* Dagboek: keuze tussen de drie schermen */
 .book-nav { margin-bottom: 14px; }
-.book-nav .chip { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 48px; text-decoration: none; font-weight: 600; }
+.book-nav { flex-wrap: wrap; }
+.book-nav .chip { flex: 1 1 40%; display: flex; align-items: center; justify-content: center; min-height: 48px; text-decoration: none; font-weight: 600; }
 .book-nav .chip[aria-current="true"] { color: #fff; background: var(--green); border-color: var(--green); }
 
 /* Vondsten en zoekkaart */
@@ -347,7 +348,7 @@ input[type="text"] { width: 100%; min-height: 56px; padding: 0 14px; font: inher
 .notice.ferry p { margin: 4px 0; }
 .seen { margin-top: 18px; }
 .seen-row {
-  display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 56px; padding: 12px 14px; text-align: left;
+  display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 56px; padding: 12px 14px; text-align: left; text-decoration: none;
   font: inherit; color: var(--ink); background: var(--card); border: 2px solid var(--line); border-radius: 14px;
 }
 .seen-row small { color: var(--muted); }
@@ -369,3 +370,20 @@ input[type="text"] { width: 100%; min-height: 56px; padding: 0 14px; font: inher
 textarea { width: 100%; padding: 12px 14px; font: inherit; color: var(--ink); background: var(--card); border: 2px solid var(--line); border-radius: 14px; resize: vertical; }
 /* Een lange titel mag de kop niet hoger maken dan twee regels: anders dekt hij de knoppen eronder af */
 .topbar h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; min-width: 0; }
+
+/* Natuurboekje */
+.group-chips { flex-wrap: wrap; }
+.group-chips .chip { flex: 1 1 40%; display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 48px; text-decoration: none; font-weight: 600; }
+.group-chips .chip[aria-current="true"] { color: #fff; background: var(--green); border-color: var(--green); }
+.species-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+.species-tile {
+  position: relative; display: flex; flex-direction: column; overflow: hidden; text-decoration: none; color: var(--ink);
+  background: var(--card); border: 2px solid var(--line); border-radius: 14px;
+}
+.species-tile img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; background: var(--green-soft); }
+.species-tile .no-thumb { position: static; display: grid; place-items: center; aspect-ratio: 4 / 3; background: var(--green-soft); }
+.species-tile .cap { padding: 8px 8px 10px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.species-photo { margin: 0 0 12px; }
+.species-photo img { display: block; width: 100%; max-height: 60vh; object-fit: contain; border-radius: 14px; background: var(--green-soft); }
+.species-photo figcaption { margin-top: 4px; font-size: .9rem; }
+.species-text { margin: 10px 0; }

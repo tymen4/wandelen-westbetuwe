@@ -3,7 +3,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from nature import build_orchards, build_seen, build_trees, clean_name, orchard_fact, tree_fact  # noqa: E402
+from nature import build_orchards, build_seen, build_species, build_trees, clean_name, orchard_fact, tree_fact  # noqa: E402
 
 RING = [(51.0, 5.0), (51.0, 6.0), (52.0, 6.0), (52.0, 5.0), (51.0, 5.0)]
 
@@ -68,3 +68,24 @@ def test_seen_names_only_no_duplicates_all_months():
     assert seen["5"] == {"vogels": ["Blauwe reiger", "Koekoek"]}
     assert seen["1"] == {}
     assert clean_name("  Jakobskruiskruid  en Duinkruiskruid ") == "Jakobskruiskruid en duinkruiskruid"
+
+
+def test_species_book():
+    seen = {"months": {"5": {"vogels": [{"key": 1, "name": "Koekoek"}, {"key": 2, "name": "Blauwe Reiger"}]},
+                       "6": {"vogels": [{"key": 1, "name": "Koekoek"}], "planten": [{"key": 3, "name": "Riet"}]}}}
+    cache = {
+        "1": {"name": "Koekoek", "sci": "Cuculus canorus", "group": "vogels", "text": "De koekoek is een vogel.",
+              "url": "https://nl.wikipedia.org/wiki/Koekoek", "photo": {"by": "Jan", "license": "CC BY", "page": "https://www.inaturalist.org/photos/9"}},
+        "2": {"name": "Blauwe Reiger", "sci": "Ardea cinerea", "group": "vogels", "text": "Tekst", "url": "javascript:alert(1)",
+              "photo": {"by": "x", "license": "CC BY", "page": "https://example.org/9"}},
+        "3": {"name": "Riet", "sci": "Phragmites australis", "group": "planten",
+              "photo": {"by": "Piet", "license": "CC BY-NC", "page": "https://www.inaturalist.org/photos/7"}},
+        "4": {"name": "Niet in de lijst", "sci": "x", "group": "vogels"},
+        "5": {"name": "Snoek", "sci": "Esox lucius", "group": "vissen"},
+    }
+    book = build_species(cache, seen, lambda key: key != "3")
+    assert [sp["name"] for sp in book] == ["Blauwe reiger", "Koekoek", "Riet"]
+    koekoek = book[1]
+    assert koekoek["months"] == [5, 6] and koekoek["textUrl"].endswith("/Koekoek") and koekoek["photo"]["by"] == "Jan"
+    assert "text" not in book[0] and "photo" not in book[0]      # geen gewone bronlink: tekst en foto vallen weg
+    assert "photo" not in book[2] and book[2]["months"] == [6]   # foto ontbreekt op schijf

@@ -1,6 +1,6 @@
 // Instellingen en feedback. Zonder DOM.
 
-export const APP_VERSION = 'v12';    // gelijk aan VERSION in sw.js; een test bewaakt dat
+export const APP_VERSION = 'v13';    // gelijk aan VERSION in sw.js; een test bewaakt dat
 
 // Tekstgrootte: de sleutel wordt bewaard, het getal is de lettergrootte van de pagina in procenten
 export const TEXT_SIZES = { normaal: ['Normaal', 112.5], groot: ['Groot', 124], extra: ['Extra groot', 136] };

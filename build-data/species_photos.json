@@ -1,0 +1,68 @@
+{
+ "Aglais urticae": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/420569449/large.jpeg",
+  "license": "CC BY-NC",
+  "by": "thomasnetter",
+  "page": "https://www.inaturalist.org/photos/420569449"
+ },
+ "Araschnia levana": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/170893218/large.jpeg",
+  "license": "CC BY-NC",
+  "by": "lastovka",
+  "page": "https://www.inaturalist.org/photos/170893218"
+ },
+ "Emberiza schoeniclus": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/67587795/large.jpg",
+  "license": "CC BY-NC",
+  "by": "dotdash",
+  "page": "https://www.inaturalist.org/photos/67587795"
+ },
+ "Ficaria verna": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/618331166/large.jpg",
+  "license": "CC BY-NC",
+  "by": "gg_copen",
+  "page": "https://www.inaturalist.org/photos/618331166"
+ },
+ "Gonepteryx rhamni": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/269203776/large.jpg",
+  "license": "CC BY",
+  "by": "SteveM4560",
+  "page": "https://www.inaturalist.org/photos/269203776"
+ },
+ "Maniola jurtina": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/8118439/large.jpg",
+  "license": "CC BY",
+  "by": "Eridan Xharahi",
+  "page": "https://www.inaturalist.org/photos/8118439"
+ },
+ "Orthosia cerasi": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/263857976/large.jpg",
+  "license": "CC BY",
+  "by": "SteveM4560",
+  "page": "https://www.inaturalist.org/photos/263857976"
+ },
+ "Pieris napi": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/566295532/large.jpg",
+  "license": "CC BY",
+  "by": "Jarro Nevsbaru",
+  "page": "https://www.inaturalist.org/photos/566295532"
+ },
+ "Platycnemis pennipes": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/296807870/large.jpeg",
+  "license": "CC BY-NC",
+  "by": "Corinna Herr",
+  "page": "https://www.inaturalist.org/photos/296807870"
+ },
+ "Scoliopteryx libatrix": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/119964125/large.jpg",
+  "license": "CC BY-NC",
+  "by": "Bryan Pfeiffer",
+  "page": "https://www.inaturalist.org/photos/119964125"
+ },
+ "Sylvia communis": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/772629803/large.jpg",
+  "license": "CC BY-NC",
+  "by": "Татьяна Гилязова",
+  "page": "https://www.inaturalist.org/photos/772629803"
+ }
+}

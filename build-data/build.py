@@ -209,7 +209,7 @@ def main():
     fact_stats = add_facts(pois, *load_inputs())
     print("feitjes:", fact_stats)
     # Bomen en boomgaarden hebben hun tekst al uit de eigen bron: na de feitjes toevoegen
-    from nature import build_orchards, build_seen, build_trees
+    from nature import build_orchards, build_seen, build_species, build_trees
     nature = []
     if (CACHE / "trees.json").exists():
         nature += build_trees(load("trees"), ring, BUFFER_M)
@@ -236,6 +236,15 @@ def main():
             "attribution": "GBIF.org, waarnemingen 2016 tot en met 2025, grotendeels van Observation.org (CC BY-NC 4.0)",
             "months": build_seen(raw),
         })
+    if (CACHE / "species.json").exists() and (CACHE / "seen.json").exists():
+        photos = OUT / "soorten"
+        book = build_species(load("species"), load("seen"), lambda key: (photos / f"{key}.jpg").exists())
+        write("species.json", {
+            "generated": today,
+            "attribution": "Teksten: Wikipedia (CC BY-SA 4.0). Foto's: iNaturalist, per foto de maker en de licentie.",
+            "species": book,
+        })
+        print(f"natuurboekje: {len(book)} soorten, {sum('photo' in sp for sp in book)} met foto, {sum('text' in sp for sp in book)} met tekst")
     write("places.json", {"places": [p for p in places if p["kind"] != "hamlet" or p["inside"]]})
     print(f"\n{len(routes)} routes, {sum(r['loop'] for r in routes)} rondjes, {len(pois)} POI's")
     if rejected:
