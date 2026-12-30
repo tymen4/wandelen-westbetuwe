@@ -314,6 +314,48 @@ const clean = async (page, where) => { const f = await invariants(page); expect(
     }
   });
 
+  await check('vondsten in de opslag beschadigd of met scriptcode: lijst en zoekkaart werken, niets wordt uitgevoerd', async () => {
+    const { context, page } = await open();
+    await page.goto(`${BASE}/index.html#/vondsten`);
+    await page.waitForSelector('[data-action="find-new"]');
+    await page.evaluate(() => new Promise((resolve, reject) => {
+      const evil = '<img src=x onerror="window.__hacked=1">';
+      const req = indexedDB.open('wwb2-vondsten', 1);
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const tx = req.result.transaction(['finds', 'photos'], 'readwrite');
+        const now = Date.now();
+        const rows = [
+          { id: 'a1', at: now, kind: 'vogel', note: evil, place: evil, route: evil, thumb: 'javascript:alert(1)', card: '2027-winter', item: 'molen' },
+          { id: 'a2', at: now - 1, kind: '__proto__', note: 7, lat: 'x', thumb: 'data:image/svg+xml;base64,PHN2Zz4=' },
+          { id: 'a3', at: 1e300, kind: 'boom' }, { id: 'a4', at: 'nu' }, { id: evil, at: now }, { id: 'a5' }, { id: 'a6', at: now - 2, kind: 'boom', card: evil, item: evil },
+          ...Array.from({ length: 700 }, (_, i) => ({ id: `b${i}`, at: now - 1000 - i, kind: 'plant', note: 'x'.repeat(5000) })),
+        ];
+        for (const r of rows) tx.objectStore('finds').put(r);
+        tx.objectStore('photos').put('geen foto maar tekst', 'a1');
+        tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+      };
+    }));
+    for (const hash of ['#/vondsten', '#/zoekkaart', '#/gelopen']) {
+      await page.goto('about:blank');
+      await page.goto(`${BASE}/index.html${hash}`);
+      await page.waitForSelector(hash === '#/gelopen' ? '.book-nav' : hash === '#/vondsten' ? '.find-tile' : '.card-tile');
+      await page.waitForTimeout(200);
+      const bad = await invariants(page);
+      expect(bad.length === 0, `${hash}: ${bad[0]}`);
+    }
+    await page.goto(`${BASE}/index.html#/vondsten`); await page.waitForSelector('.find-tile');
+    expect((await page.locator('.find-tile').count()) === 500, `lijst toont ${await page.locator('.find-tile').count()} vondsten`);
+    await page.click('.find-tile[data-id="a1"]');
+    await page.waitForSelector('#modal h2');
+    await page.waitForTimeout(200);
+    expect((await page.textContent('#modal h2')).includes('<img'), 'vijandige tekst is niet als tekst getoond');
+    expect((await page.locator('#modal img, #content img[src^="javascript"], #content img[src*="svg"]').count()) === 0, 'onveilig plaatje in de pagina');
+    expect(!(await page.evaluate(() => window.__hacked)), 'scriptcode uit een vondst is uitgevoerd');
+    expect(page.errors.length === 0, page.errors[0]);
+    await context.close();
+  });
+
   // ---------- Willekeurig tikken ----------
   for (const device of ['iPhone 13', 'iPhone SE']) {
     await check(`${TAPS} willekeurige tikken, vegen en terugstappen op ${device}, ook tijdens een wandeling`, async () => {

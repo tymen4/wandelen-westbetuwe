@@ -48,6 +48,12 @@ Routes met genoeg punten die een feitje hebben krijgen een knop "Start speurtoch
 - Voorlezen: knop bij een feitje en bij een speurtochtvraag, en een gesproken melding bij afwijken van de route. Gebruikt de stem van het toestel; uit te zetten in de wandelmodus.
 - Dagboek (tab Gelopen): elke wandeling vanaf 500 m wordt vanzelf opgeschreven. Het staat alleen op het toestel.
 
+## Vondsten en zoekkaart
+
+- Vondsten: een foto maken van iets onderweg, met soort, een eigen regel tekst, de dag en de plek. De foto wordt verkleind tot 1280 px en staat alleen op het toestel (IndexedDB). Delen kan per foto via het deelvenster van de telefoon.
+- Zoekkaart: twaalf dingen om te vinden per seizoen, af te vinken met een foto. De lijst is eigen tekst (`js/finds.js`).
+- Links naar ObsIdentify, Geocaching en Adventure Lab in de App Store. Er wordt geen data van die diensten gebruikt.
+
 ## Data verversen
 
 Zie `build-data/README.md`.

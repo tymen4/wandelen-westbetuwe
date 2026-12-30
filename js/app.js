@@ -9,6 +9,8 @@ import { buildQuest, cleanQuest, monumentKinds, questScore } from './quest.js';
 import { parseWeather, weatherUrl } from './weather.js';
 import { entryFor, formatDay, summarize as summarizeLog, timesWalked } from './journal.js';
 import { canSpeak, isSpeaking, prime as primeSpeech, speak, stopSpeaking } from './speech.js';
+import { cardProgress, fitSize, KINDS, nearestPlace, newId, PHOTO_MAX_PX, THUMB_PX } from './finds.js';
+import { addFind, getPhoto, listFinds, removeFind } from './photos.js';
 import * as store from './store.js';
 
 const L = window.L;
@@ -31,7 +33,7 @@ const IS_STANDALONE = window.matchMedia('(display-mode: standalone)').matches ||
 
 const state = {
   routes: [], pois: [], places: [], attribution: '',
-  preps: new Map(), along: new Map(), quests: new Map(), questKinds: [], weather: new Map(), journal: null,
+  preps: new Map(), along: new Map(), quests: new Map(), questKinds: [], weather: new Map(), journal: null, finds: null, draft: null, photoUrl: null,
   proposals: [], proposalMeta: null, selectedProposal: 0,
   place: store.prefs.get('place', 'Geldermalsen'),
   length: store.prefs.get('length', ''),
@@ -296,7 +298,7 @@ function setView(view, { title = '', back = null } = {}) {
     ? `<button class="back" data-action="back" aria-label="Terug">‹ Terug</button><h1>${esc(title)}</h1>`
     : `<h1>${esc(title)}</h1>`;
   state.backTo = back || '#/routes';
-  document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('active', a.dataset.tab === view));
+  document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('active', a.dataset.tab === (BOOK_VIEWS.includes(view) ? 'gelopen' : view)));
   $('#map-buttons').innerHTML = '';
   $('#walk').innerHTML = '';
   if (questLayer) questLayer.clearLayers();
@@ -323,6 +325,8 @@ function render() {
     case 'kaart': return renderMapView();
     case 'bewaard': return renderSaved();
     case 'gelopen': return renderJournal();
+    case 'vondsten': return renderFinds();
+    case 'zoekkaart': return renderCard();
     case 'route': return renderRoute(safeDecode(arg || ''));
     case 'maak': return renderMake();
     case 'voorstellen': return renderProposals();
@@ -344,11 +348,16 @@ function journal() {
 
 const nlKm = (v) => `${String(v).replace('.', ',')} km`;
 
+// De drie schermen van het dagboek, met bovenaan de keuze ertussen
+const BOOK_VIEWS = ['gelopen', 'vondsten', 'zoekkaart'];
+const bookNav = (view) => `<div class="chips book-nav" role="group" aria-label="Dagboek">
+  ${[['gelopen', 'Gelopen'], ['vondsten', 'Vondsten'], ['zoekkaart', 'Zoekkaart']].map(([v, label]) => `<a class="chip" href="#/${v}" aria-current="${v === view}">${label}</a>`).join('')}</div>`;
+
 function renderJournal() {
-  setView('gelopen', { title: 'Gelopen' });
+  setView('gelopen', { title: 'Dagboek' });
   const { log, sum } = journal();
   if (!log.length) {
-    $('#content').innerHTML = `<p class="empty">Nog geen wandelingen.<br>Start een wandeling: de app schrijft hem hier vanzelf bij.</p>
+    $('#content').innerHTML = `${bookNav('gelopen')}<p class="empty">Nog geen wandelingen.<br>Start een wandeling: de app schrijft hem hier vanzelf bij.</p>
       <a class="btn primary" href="#/routes">Naar de routes</a>`;
     return;
   }
@@ -358,7 +367,7 @@ function renderJournal() {
       <div><strong>${esc(e.name)}</strong>
         <small>${esc(formatDay(e.at))} · ${nlKm(e.km)}${e.full ? '' : ' · niet uitgelopen'}${e.questTotal ? ` · speurtocht ${e.questRight} van ${e.questTotal} goed` : ''}</small></div>
       <button class="log-remove" data-action="log-remove" data-at="${e.at}" aria-label="Verwijder ${esc(e.name)} van ${esc(formatDay(e.at))}">✕</button></li>`).join('');
-  $('#content').innerHTML = `
+  $('#content').innerHTML = `${bookNav('gelopen')}
     <div class="totals">
       <div class="total-big">${nlKm(sum.km)}</div>
       <div>${sum.walks === 1 ? '1 wandeling' : `${sum.walks} wandelingen`} op ${sum.days === 1 ? '1 dag' : `${sum.days} dagen`}</div>
@@ -370,6 +379,138 @@ function renderJournal() {
     <div class="bar" role="img" aria-label="${pct} procent van de routes gelopen"><span style="width:${pct}%"></span></div>
     <h3 class="section-title">Wandelingen</h3>
     <ul class="log">${rows}</ul>`;
+}
+
+// ---------- Vondsten en zoekkaart ----------
+
+async function loadFinds() {
+  if (!state.finds) state.finds = await listFinds();
+  return state.finds;
+}
+
+const findLabel = (f) => f.note || (KINDS[f.kind] || KINDS.anders)[1];
+const findWhere = (f) => `${formatDay(f.at)}${f.place ? ` · bij ${f.place}` : ''}`;
+const thumbHtml = (f) => (f.thumb ? `<img src="${esc(f.thumb)}" alt="">` : `<span class="no-thumb" aria-hidden="true">${(KINDS[f.kind] || KINDS.anders)[0]}</span>`);
+
+const MORE = [
+  ['Plant of dier herkennen', 'ObsIdentify, van Waarneming.nl', 'https://apps.apple.com/nl/app/id1464543488'],
+  ['Schatzoeken met geocaches', 'Geocaching', 'https://apps.apple.com/nl/app/id329541503'],
+  ['Speurtochten van anderen', 'Adventure Lab', 'https://apps.apple.com/nl/app/id1412140803'],
+];
+
+async function renderFinds() {
+  setView('vondsten', { title: 'Dagboek' });
+  $('#content').innerHTML = `${bookNav('vondsten')}<p class="empty">Vondsten laden…</p>`;
+  const finds = await loadFinds();
+  if (document.body.dataset.view !== 'vondsten') return;
+  const grid = finds.map((f) => `<button class="find-tile" data-action="find-open" data-id="${esc(f.id)}" aria-label="${esc(findLabel(f))}, ${esc(findWhere(f))}">
+      ${thumbHtml(f)}<span class="cap">${esc(findLabel(f))}</span></button>`).join('');
+  $('#content').innerHTML = `${bookNav('vondsten')}
+    <button class="btn primary" data-action="find-new">📷 Nieuwe vondst</button>
+    ${finds.length
+    ? `<p style="margin:14px 0 8px">${finds.length === 1 ? '1 vondst' : `${finds.length} vondsten`}</p><div class="find-grid">${grid}</div>`
+    : '<p class="empty">Nog geen vondsten.<br>Maak onderweg een foto van iets moois of bijzonders. Hij komt hier te staan, met de dag en de plek.</p>'}
+    <h3 class="section-title">Meer speuren</h3>
+    <div class="stack">${MORE.map(([what, app, url]) => `<a class="btn more" href="${url}" target="_blank" rel="noopener">${what}<small>${app} in de App Store</small></a>`).join('')}</div>
+    <p class="source">Vondsten staan alleen op dit toestel. Ze gaan nergens heen, tenzij je er zelf een deelt.</p>`;
+}
+
+async function renderCard() {
+  setView('zoekkaart', { title: 'Dagboek' });
+  $('#content').innerHTML = `${bookNav('zoekkaart')}<p class="empty">Zoekkaart laden…</p>`;
+  const finds = await loadFinds();
+  if (document.body.dataset.view !== 'zoekkaart') return;
+  const card = cardProgress(finds);
+  const tiles = card.items.map((item) => (item.find
+    ? `<button class="card-tile found" data-action="find-open" data-id="${esc(item.find.id)}" aria-label="${esc(item.label)}: gevonden">${thumbHtml(item.find)}<span class="tick" aria-hidden="true">✓</span><span class="cap">${esc(item.label)}</span></button>`
+    : `<button class="card-tile" data-action="find-new" data-item="${esc(item.id)}" aria-label="${esc(item.label)}: nog zoeken. Tik om een foto te maken"><span class="big" aria-hidden="true">${item.icon}</span><span class="cap">${esc(item.label)}</span></button>`)).join('');
+  $('#content').innerHTML = `${bookNav('zoekkaart')}
+    <h2>Zoekkaart ${esc(card.title)}</h2>
+    <p class="score">${card.found} van ${card.total} gevonden</p>
+    ${card.complete ? '<p class="goal">🎉 De kaart is vol! Volgend seizoen komt er een nieuwe.</p>' : '<p>Zie je er een onderweg? Tik op het vakje en maak een foto.</p>'}
+    <div class="card-grid">${tiles}</div>`;
+}
+
+// Foto van de camera verkleinen tot een bewaarbaar formaat, met een klein plaatje voor de lijsten
+async function shrinkPhoto(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = () => reject(new Error('geen foto')); img.src = url; });
+    const draw = (max) => {
+      const size = fitSize(img.naturalWidth, img.naturalHeight, max);
+      if (!size) throw new Error('geen foto');
+      const canvas = document.createElement('canvas');
+      canvas.width = size.width; canvas.height = size.height;
+      canvas.getContext('2d').drawImage(img, 0, 0, size.width, size.height);
+      return canvas;
+    };
+    const blob = await new Promise((resolve) => draw(PHOTO_MAX_PX).toBlob(resolve, 'image/jpeg', 0.82));
+    if (!blob) throw new Error('geen foto');
+    return { blob, thumb: draw(THUMB_PX).toDataURL('image/jpeg', 0.6) };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Na het maken van de foto: wat is het, en wil ze er iets bij schrijven
+function showDraft() {
+  const d = state.draft;
+  if (!d) return;
+  const item = d.item ? cardProgress([]).items.find((x) => x.id === d.item) : null;
+  showModal(`<h2>Nieuwe vondst</h2>
+    <img class="draft-photo" src="${esc(d.thumb)}" alt="De foto die je net maakte">
+    ${item ? `<p class="goal">Voor de zoekkaart: ${esc(item.label.toLowerCase())}</p>` : ''}
+    <div class="chips kind-chips" role="group" aria-label="Wat is het?">
+      ${Object.entries(KINDS).map(([key, [icon, label]]) => `<button class="chip" data-action="find-kind" data-kind="${key}" aria-pressed="${d.kind === key}">${icon} ${label}</button>`).join('')}</div>
+    <label class="field"><span>Wil je er iets bij schrijven? Hoeft niet.</span><input id="find-note" type="text" maxlength="200" autocomplete="off" value="${esc(d.note)}"></label>
+    <button class="btn primary" data-action="find-save">Bewaar</button>
+    <button class="btn plain" data-action="find-discard" style="margin-top:10px">Niet bewaren</button>`);
+}
+
+async function onCameraFile(file) {
+  if (!file) return;
+  let small;
+  try {
+    small = await shrinkPhoto(file);
+  } catch {
+    showModal(`<h2>Dat lukte niet</h2><p>De foto kon niet gelezen worden. Probeer het nog eens.</p><button class="btn primary" data-action="close-modal">Sluiten</button>`);
+    return;
+  }
+  // Tijdens een wandeling is de plek bekend. Daarbuiten één keer vragen, en hooguit zes seconden wachten:
+  // een oude plek van uren geleden is erger dan geen plek.
+  let pos = walk ? state.me : null;
+  if (!walk) {
+    try { pos = await Promise.race([currentPosition(), new Promise((_, no) => setTimeout(() => no(new Error('te laat')), 6000))]); } catch { pos = null; }
+  }
+  state.draft = {
+    ...small, kind: state.pendingKind || 'anders', note: '', item: state.pendingItem || null,
+    lat: pos ? pos[0] : null, lng: pos ? pos[1] : null, route: walk ? walk.route.saveName || walk.route.name : '',
+  };
+  state.pendingItem = null;
+  showDraft();
+}
+
+async function openFind(id) {
+  const finds = await loadFinds();
+  const f = finds.find((x) => x.id === id);
+  if (!f) return;
+  const blob = await getPhoto(id);
+  if (state.photoUrl) URL.revokeObjectURL(state.photoUrl);
+  state.photoUrl = blob ? URL.createObjectURL(blob) : null;
+  const canShare = Boolean(blob && navigator.canShare && navigator.share);
+  showModal(`<h2>${esc(findLabel(f))}</h2>
+    ${state.photoUrl ? `<img class="find-photo" src="${state.photoUrl}" alt="${esc(findLabel(f))}">` : (f.thumb ? `<img class="find-photo" src="${esc(f.thumb)}" alt="">` : '')}
+    <p>${(KINDS[f.kind] || KINDS.anders)[0]} ${esc((KINDS[f.kind] || KINDS.anders)[1])} · ${esc(findWhere(f))}${f.route ? `<br><small>Tijdens ${esc(f.route)}</small>` : ''}</p>
+    ${canShare ? `<button class="btn" data-action="find-share" data-id="${esc(f.id)}">Deel deze foto</button>` : ''}
+    <button class="btn primary" data-action="close-modal" style="margin-top:10px">Sluiten</button>
+    <button class="btn danger" data-action="find-remove" data-id="${esc(f.id)}" style="margin-top:10px">Verwijder deze vondst</button>`);
+}
+
+function refreshBook() {
+  const view = document.body.dataset.view;
+  if (view === 'vondsten') renderFinds();
+  if (view === 'zoekkaart') renderCard();
 }
 
 // Schrijft de wandeling die nu eindigt in het dagboek. Eén keer per wandeling.
@@ -1075,6 +1216,7 @@ function paintWalk() {
       <div class="walk-next">${nextHtml}</div>
       <div class="btn-row">
         <button class="btn" data-action="recenter">Waar ben ik</button>
+        <button class="btn icon" data-action="find-new" aria-label="Maak een foto van een vondst">📷</button>
         ${canSpeak() ? `<button class="btn icon" data-action="toggle-speech" aria-pressed="${speechOn()}" aria-label="${speechOn() ? 'Gesproken meldingen staan aan. Tik om uit te zetten' : 'Gesproken meldingen staan uit. Tik om aan te zetten'}">${speechOn() ? '🔊' : '🔇'}</button>` : ''}
         <button class="btn danger" data-action="stop-walk">Stop</button>
       </div>
@@ -1194,6 +1336,64 @@ const actions = {
     if (on) speak('Gesproken meldingen staan aan.'); else stopSpeaking();
     paintWalk();
   },
+  'find-new': (el) => {
+    state.pendingItem = el.dataset.item || null;
+    state.pendingKind = null;
+    const input = $('#camera');
+    input.value = '';
+    input.click();
+  },
+  'find-kind': (el) => {
+    if (!state.draft || !Object.hasOwn(KINDS, el.dataset.kind)) return;
+    const note = $('#find-note');
+    if (note) state.draft.note = note.value;
+    state.draft.kind = el.dataset.kind;
+    showDraft();
+  },
+  'find-discard': () => { state.draft = null; closeModal(); },
+  'find-save': async () => {
+    const d = state.draft;
+    if (!d || d.saving) return;
+    d.saving = true;
+    const note = $('#find-note');
+    const at = Date.now();
+    const meta = { id: newId(at), at, kind: d.kind, note: note ? note.value.trim() : d.note, thumb: d.thumb, route: d.route };
+    if (d.lat !== null) { meta.lat = d.lat; meta.lng = d.lng; meta.place = nearestPlace(state.places, d.lat, d.lng); }
+    if (d.item) { meta.card = cardProgress([]).key; meta.item = d.item; }
+    const ok = await addFind(meta, d.blob);
+    if (!ok) {
+      d.saving = false;
+      showModal(`<h2>Bewaren lukte niet</h2><p>Dit toestel laat de app nu geen foto's bewaren. Dat gebeurt in een privévenster, of als de opslag vol is.</p>
+        <button class="btn primary" data-action="close-modal">Sluiten</button>`);
+      return;
+    }
+    state.draft = null;
+    state.finds = null;
+    closeModal();
+    if (walk) showModal(`<h2>Bewaard</h2><p>De foto staat bij je vondsten in het dagboek.</p><button class="btn primary" data-action="close-modal">Verder wandelen</button>`);
+    else refreshBook();
+  },
+  'find-open': (el) => { openFind(el.dataset.id); },
+  'find-share': async (el) => {
+    const blob = await getPhoto(el.dataset.id);
+    if (!blob) return;
+    const file = new File([blob], 'vondst.jpg', { type: 'image/jpeg' });
+    try {
+      if (navigator.canShare && navigator.canShare({ files: [file] })) await navigator.share({ files: [file] });
+    } catch { /* delen afgebroken: niets aan de hand */ }
+  },
+  'find-remove': (el) => {
+    const id = el.dataset.id;
+    showModal(`<h2>Vondst verwijderen?</h2><p>De foto gaat van dit toestel af en komt niet terug.</p>
+      <button class="btn danger" data-action="find-remove-yes" data-id="${esc(id)}">Ja, verwijder</button>
+      <button class="btn primary" data-action="close-modal" style="margin-top:12px">Nee, laat staan</button>`);
+  },
+  'find-remove-yes': async (el) => {
+    await removeFind(el.dataset.id);
+    state.finds = null;
+    closeModal();
+    refreshBook();
+  },
   'log-remove': (el) => {
     const at = Number(el.dataset.at);
     const entry = journal().log.find((e) => e.at === at);
@@ -1300,6 +1500,7 @@ function wire() {
     if (e.target === $('#modal')) closeModal();
   });
   document.addEventListener('change', async (e) => {
+    if (e.target.id === 'camera') { onCameraFile(e.target.files && e.target.files[0]); return; }
     if (e.target.id === 'place') {
       state.place = e.target.value;
       store.prefs.set('place', state.place);

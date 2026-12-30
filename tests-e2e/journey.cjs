@@ -853,6 +853,105 @@ async function audit(page, view) {
     await j.context.close();
   });
 
+  // ---------- Vondsten en zoekkaart ----------
+  await check('vondsten: foto maken, soort en tekst kiezen, bewaren, terugvinden na heropenen, groot bekijken, verwijderen met bevestiging', async () => {
+    const f = await open();
+    await f.context.route(/api\.open-meteo\.com/, (r) => r.abort());
+    const { page } = f;
+    await page.goto(BASE + '/index.html#/vondsten');
+    await page.waitForSelector('[data-action="find-new"]');
+    expect((await page.textContent('.empty')).includes('Nog geen vondsten'), 'geen uitleg bij nul vondsten');
+    const links = await page.locator('a.more').evaluateAll((els) => els.map((e) => e.href));
+    expect(links.length === 3 && links.every((u) => /^https:\/\/apps\.apple\.com\/nl\/app\/id\d+$/.test(u)), `links: ${links}`);
+    await audit(page, 'vondsten leeg');
+    const photo = Buffer.from((await page.evaluate(() => {
+      const c = document.createElement('canvas'); c.width = 2000; c.height = 1500;
+      const g = c.getContext('2d'); g.fillStyle = '#3a7'; g.fillRect(0, 0, 2000, 1500); g.fillStyle = '#fff'; g.fillRect(600, 400, 800, 700);
+      return c.toDataURL('image/jpeg', 0.8).split(',')[1];
+    })), 'base64');
+    const snap = async (selector) => {
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click(selector)]);
+      await chooser.setFiles({ name: 'foto.jpg', mimeType: 'image/jpeg', buffer: photo });
+      await page.waitForSelector('#modal [data-action="find-save"]');
+    };
+    await snap('[data-action="find-new"]');
+    await audit(page, 'nieuwe vondst');
+    await shot(page, '27-nieuwe-vondst');
+    await page.fill('#find-note', 'Ooievaar op het nest');
+    await page.click('[data-action="find-kind"][data-kind="vogel"]');
+    expect((await page.inputValue('#find-note')) === 'Ooievaar op het nest', 'tekst weg na het kiezen van een soort');
+    expect((await page.getAttribute('[data-kind="vogel"]', 'aria-pressed')) === 'true', 'soort niet gekozen');
+    // Twee keer tikken op Bewaar geeft één vondst
+    await page.evaluate(() => { const b = document.querySelector('[data-action="find-save"]'); b.click(); b.click(); });
+    await page.waitForSelector('.find-tile');
+    expect((await page.locator('.find-tile').count()) === 1, 'niet precies één vondst');
+    expect((await page.textContent('.find-tile .cap')) === 'Ooievaar op het nest', 'bijschrift klopt niet');
+    await page.goto('about:blank'); await page.goto(BASE + '/index.html#/vondsten');
+    await page.waitForSelector('.find-tile');
+    await page.click('.find-tile');
+    await page.waitForSelector('#modal .find-photo');
+    await page.waitForFunction(() => document.querySelector('#modal .find-photo').naturalWidth > 0);
+    const size = await page.evaluate(() => { const i = document.querySelector('#modal .find-photo'); return [i.naturalWidth, i.naturalHeight]; });
+    expect(size[0] === 1280 && size[1] === 960, `bewaarde foto is ${size.join('x')}, verwacht 1280x960`);
+    expect((await page.textContent('#modal')).includes('Vogel') && (await page.textContent('#modal')).includes('vandaag') && (await page.textContent('#modal')).includes('bij Tricht'), `gegevens: ${(await page.textContent('#modal')).slice(0, 120)}`);
+    await audit(page, 'vondst bekijken');
+    await shot(page, '28-vondst');
+    await page.click('[data-action="find-remove"]');
+    await page.click('#modal [data-action="close-modal"]');
+    expect((await page.locator('.find-tile').count()) === 1, '"Nee" verwijderde toch');
+    await page.click('.find-tile'); await page.waitForSelector('[data-action="find-remove"]');
+    await page.click('[data-action="find-remove"]'); await page.click('[data-action="find-remove-yes"]');
+    await page.waitForSelector('.empty');
+    // Geen foto maar iets anders: nette melding
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.click('[data-action="find-new"]')]);
+    await chooser.setFiles({ name: 'foto.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('dit is geen foto') });
+    await page.waitForSelector('#modal h2');
+    expect((await page.textContent('#modal h2')) === 'Dat lukte niet', 'geen melding bij een onleesbare foto');
+    await page.click('#modal [data-action="close-modal"]');
+    // "Niet bewaren" bewaart niets
+    await snap('[data-action="find-new"]');
+    await page.click('[data-action="find-discard"]');
+    expect((await page.locator('.find-tile').count()) === 0, '"Niet bewaren" bewaarde toch');
+
+    // Zoekkaart
+    await page.click('.book-nav a[href="#/zoekkaart"]');
+    await page.waitForSelector('.card-tile');
+    expect((await page.locator('.card-tile').count()) === 12, 'geen twaalf vakjes');
+    expect((await page.textContent('.score')) === '0 van 12 gevonden', 'beginstand klopt niet');
+    await audit(page, 'zoekkaart');
+    await snap('.card-tile[data-item="molen"]');
+    expect((await page.textContent('#modal .goal')).includes('een molen'), 'vakje staat niet in het venster');
+    await page.click('[data-action="find-save"]');
+    await page.waitForSelector('.card-tile.found');
+    expect((await page.textContent('.score')) === '1 van 12 gevonden', 'vondst telt niet op de kaart');
+    expect((await page.locator('.card-tile.found').count()) === 1, 'niet precies één vakje gevonden');
+    await shot(page, '29-zoekkaart');
+    await page.click('.card-tile.found');
+    await page.waitForSelector('#modal .find-photo');
+    await page.click('#modal [data-action="close-modal"]');
+
+    // Onderweg: de cameraknop in de wandelmodus
+    await page.goto(`${BASE}/index.html#/route/${tricht.id}`); await page.waitForSelector('[data-action="start-walk"]');
+    await page.click('[data-action="start-walk"]'); await page.waitForSelector('.walk-bottom [data-action="find-new"]');
+    await setPos(f.context, page, tricht.line[2]);
+    while (await page.locator('#walk-card [data-action="close-card"]').count()) await page.click('[data-action="close-card"]');
+    for (const a of ['close-wake-note']) if (await page.locator(`[data-action="${a}"]`).count()) await page.click(`[data-action="${a}"]`);
+    await audit(page, 'wandelen met cameraknop');
+    await shot(page, '30-wandelen-knoppen');
+    await snap('.walk-bottom [data-action="find-new"]');
+    await page.click('[data-action="find-save"]');
+    await page.waitForFunction(() => document.querySelector('#modal h2')?.textContent === 'Bewaard');
+    await page.click('#modal [data-action="close-modal"]');
+    expect(await page.evaluate(() => Boolean(window.__wwb.getWalk())), 'wandeling is gestopt door een vondst');
+    await page.click('[data-action="stop-walk"]'); await page.click('#modal [data-action="finish-walk"]');
+    await page.goto(BASE + '/index.html#/vondsten'); await page.waitForSelector('.find-tile');
+    expect((await page.locator('.find-tile').count()) === 2, 'vondst van onderweg staat niet in de lijst');
+    await page.click('.find-tile'); await page.waitForSelector('#modal .find-photo');
+    expect((await page.textContent('#modal')).includes('Tijdens Rondje Tricht'), 'route staat niet bij de vondst');
+    expect(page.errors.length === 0, page.errors[0]);
+    await f.context.close();
+  });
+
   await check('klein scherm (iPhone SE): niets valt buiten beeld', async () => {
     await page.goto(BASE + '/index.html');
     await page.waitForSelector('.card');
