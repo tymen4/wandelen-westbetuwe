@@ -683,6 +683,176 @@ async function audit(page, view) {
 
   // ---------- Klein scherm en grote letters ----------
   ({ context, page } = await open({ device: 'iPhone SE' }));
+  // ---------- Weer, voorlezen en dagboek ----------
+  const T0 = Math.floor(Date.now() / 3600e3) * 3600;
+  const weatherBody = (rainAt) => JSON.stringify({ hourly: {
+    time: Array.from({ length: 24 }, (_, i) => T0 + i * 3600),
+    temperature_2m: Array.from({ length: 24 }, () => 17.6),
+    precipitation: Array.from({ length: 24 }, (_, i) => (i === rainAt ? 1.2 : 0)),
+    precipitation_probability: Array.from({ length: 24 }, (_, i) => (i === rainAt ? 85 : 5)),
+    wind_speed_10m: Array.from({ length: 24 }, () => 15), weather_code: Array.from({ length: 24 }, (_, i) => (i === rainAt ? 63 : 1)),
+  } });
+  const cors = { 'access-control-allow-origin': '*' };
+  await check('weer bij de start: zes uren en één zin; geen blok als de server weigert, onzin stuurt of er geen internet is', async () => {
+    let asked = [];
+    const w = await open();
+    await w.context.route(/api\.open-meteo\.com/, (r) => { asked.push(r.request().url()); return r.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: weatherBody(3) }); });
+    await w.page.goto(`${BASE}/index.html#/route/${tricht.id}`);
+    await w.page.waitForSelector('#weather:not([hidden])');
+    expect((await w.page.locator('#weather .hours > div').count()) === 6, 'geen zes uren');
+    expect(/^Droog tot \d+ uur, daarna regen\.$/.test(await w.page.textContent('#weather p')), `zin: ${await w.page.textContent('#weather p')}`);
+    expect((await w.page.textContent('#weather')).includes('1,2 mm') && (await w.page.textContent('#weather')).includes('18°'), 'regen of temperatuur ontbreekt');
+    expect((await w.page.textContent('#weather small')).includes('Open-Meteo'), 'bron niet genoemd');
+    const url = new URL(asked[0]);
+    expect(url.searchParams.get('latitude').length <= 5 && !/key|token|name/i.test(url.search), 'verzoek bevat meer dan een afgeronde plek');
+    await audit(w.page, 'route met weer');
+    await shot(w.page, '24-weer');
+    // Terug en opnieuw openen binnen een half uur: geen tweede verzoek
+    await w.page.click('[data-action="back"]'); await w.page.waitForSelector('.card');
+    await w.page.goto(`${BASE}/index.html#/route/${tricht.id}`); await w.page.waitForSelector('#weather:not([hidden])');
+    expect(w.page.errors.length === 0, w.page.errors[0]);
+    await w.context.close();
+    for (const [name, handler] of [
+      ['limiet', (r) => r.fulfill({ status: 429, contentType: 'application/json', headers: cors, body: '{"error":true,"reason":"Daily API request limit exceeded."}' })],
+      ['onzin', (r) => r.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: '{"hourly":{"time":"<script>","temperature_2m":null}}' })],
+      ['geen json', (r) => r.fulfill({ status: 200, contentType: 'text/html', headers: cors, body: '<html>storing</html>' })],
+      ['afgebroken', (r) => r.abort()],
+    ]) {
+      const x = await open();
+      await x.context.route(/api\.open-meteo\.com/, handler);
+      await x.page.goto(`${BASE}/index.html#/route/${tricht.id}`);
+      await x.page.waitForSelector('[data-action="start-walk"]');
+      await x.page.waitForTimeout(700);
+      expect(await x.page.isHidden('#weather'), `${name}: weerblok toch in beeld`);
+      expect(x.page.errors.length === 0, `${name}: ${x.page.errors[0]}`);
+      await x.context.close();
+    }
+    const off = await open(); let n = 0;
+    await off.context.route(/api\.open-meteo\.com/, (r) => { n++; return r.abort(); });
+    await off.page.goto(BASE + '/index.html'); await off.page.waitForSelector('.card');
+    await off.context.setOffline(true);
+    await off.page.evaluate((id) => { location.hash = `#/route/${id}`; }, tricht.id);
+    await off.page.waitForSelector('[data-action="start-walk"]'); await off.page.waitForTimeout(400);
+    expect(n === 0 && await off.page.isHidden('#weather'), 'zonder internet toch een weerverzoek of weerblok');
+    await off.context.close();
+  });
+
+  const fakeVoice = () => {
+    window.__said = []; window.__cancels = 0;
+    window.SpeechSynthesisUtterance = function (text) { this.text = text; };
+    const synth = { speaking: false, pending: false, getVoices: () => [{ lang: 'nl-NL', name: 'test' }],
+      cancel() { window.__cancels++; this.speaking = false; },
+      speak(u) { if (u.volume === 0) return; window.__said.push(u.text); this.speaking = true; } };
+    Object.defineProperty(window, 'speechSynthesis', { value: synth, configurable: true });
+  };
+  await check('voorlezen: knop bij een feitje leest de tekst, tweede tik stopt, sluiten stopt; gesproken melding bij afwijken, uit te zetten', async () => {
+    const v = await open({ init: fakeVoice });
+    await v.context.route(/api\.open-meteo\.com/, (r) => r.abort());
+    await v.page.goto(`${BASE}/index.html#/route/${tricht.id}`);
+    await v.page.waitForSelector('.poi-row');
+    const pois = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'pois.json'), 'utf8')).pois;
+    const ids = await v.page.locator('.poi-row').evaluateAll((els) => els.map((e) => e.dataset.id));
+    const poi = pois.find((p) => ids.includes(p.id) && p.fact);
+    await v.page.click(`.poi-row[data-id="${poi.id}"]`);
+    await v.page.waitForSelector('#modal [data-action="read"]');
+    await audit(v.page, 'punt met voorleesknop');
+    await shot(v.page, '25-voorlezen');
+    await v.page.click('#modal [data-action="read"]');
+    let said = await v.page.evaluate(() => window.__said);
+    expect(said.length === 1 && said[0] === poi.fact.replace(/\s*…/g, '.').replace(/\.{3}/g, '.').replace(/\bca\.\s/g, 'circa ').replace(/\s+/g, ' ').trim(), `gezegd: ${said[0]}`);
+    const before = await v.page.evaluate(() => window.__cancels);
+    await v.page.click('#modal [data-action="read"]');
+    expect((await v.page.evaluate(() => window.__said.length)) === 1 && (await v.page.evaluate(() => window.__cancels)) === before + 1, 'tweede tik stopte de stem niet');
+    await v.page.click('#modal [data-action="read"]');
+    const c2 = await v.page.evaluate(() => window.__cancels);
+    await v.page.click('[data-action="close-modal"]');
+    expect((await v.page.evaluate(() => window.__cancels)) > c2, 'sluiten stopte de stem niet');
+    // Wandelen: van de route af
+    await v.page.click('[data-action="start-walk"]');
+    await v.page.waitForSelector('[data-action="toggle-speech"]');
+    await audit(v.page, 'wandelen met spraakknop');
+    const walkOff = async () => {
+      for (const p of tricht.line.slice(0, 12)) { await setPos(v.context, v.page, p); while (await v.page.locator('#walk-card [data-action="close-card"]').count()) await v.page.click('[data-action="close-card"]'); }
+      const last = tricht.line[11];
+      for (let i = 1; i <= 8; i++) await setPos(v.context, v.page, [last[0] + i * 0.0006, last[1] + i * 0.0009]);
+      await v.page.waitForSelector('.walk-alert', { timeout: 5000 });
+    };
+    await v.page.evaluate(() => { window.__said = []; });
+    await walkOff();
+    said = await v.page.evaluate(() => window.__said);
+    expect(said.some((t) => t.startsWith('Je bent van de route af')), `geen gesproken melding: ${JSON.stringify(said)}`);
+    await v.page.click('[data-action="mute-off"]');
+    await v.page.click('[data-action="toggle-speech"]');
+    expect((await v.page.getAttribute('[data-action="toggle-speech"]', 'aria-pressed')) === 'false', 'knop blijft aan');
+    expect(await v.page.evaluate(() => localStorage.getItem('wwb2:pref:speech')) === 'false', 'keuze niet bewaard');
+    await v.page.click('[data-action="stop-walk"]'); await v.page.click('#modal [data-action="finish-walk"]');
+    await v.page.waitForSelector('[data-action="start-walk"]');
+    await v.page.evaluate(() => { window.__said = []; });
+    await v.page.click('[data-action="start-walk"]'); await v.page.waitForSelector('[data-action="toggle-speech"]');
+    await walkOff();
+    expect((await v.page.evaluate(() => window.__said.length)) === 0, 'spraak staat uit maar er werd toch gesproken');
+    expect(v.page.errors.length === 0, v.page.errors[0]);
+    await v.context.close();
+  });
+
+  await check('dagboek: leeg begin, uitgelopen route komt erin met vinkje op de route, gestopte wandeling apart, verwijderen met bevestiging', async () => {
+    const short = routes.filter((r) => r.loop).sort((a, b) => a.km - b.km)[0];
+    const j = await open();
+    await j.context.route(/api\.open-meteo\.com/, (r) => r.abort());
+    await j.page.goto(BASE + '/index.html#/gelopen');
+    await j.page.waitForSelector('.empty');
+    expect((await j.page.textContent('.empty')).includes('Nog geen wandelingen'), 'geen uitleg bij een leeg dagboek');
+    await audit(j.page, 'leeg dagboek');
+    // Te kort lopen en stoppen: niets in het dagboek
+    await j.context.setGeolocation({ latitude: short.line[0][0], longitude: short.line[0][1], accuracy: 8 });
+    await j.page.goto(`${BASE}/index.html#/route/${short.id}`); await j.page.waitForSelector('[data-action="start-walk"]');
+    await j.page.click('[data-action="start-walk"]'); await j.page.waitForSelector('.walk-top .big');
+    const steps = stepsAlong(short.line, 0, 1e9, 25).out;
+    const closeAll = async () => { while (await j.page.locator('#walk-card [data-action="close-card"]').count()) await j.page.click('[data-action="close-card"]'); };
+    for (const p of steps.slice(0, 8)) { await setPos(j.context, j.page, p); await closeAll(); }
+    await j.page.click('[data-action="stop-walk"]'); await j.page.click('#modal [data-action="finish-walk"]');
+    await j.page.waitForSelector('[data-action="start-walk"]');
+    expect(await j.page.evaluate(() => localStorage.getItem('wwb2:log')) === null, 'wandeling van 200 m staat in het dagboek');
+    // Een stuk lopen en stoppen: "niet uitgelopen"
+    await j.page.click('[data-action="start-walk"]'); await j.page.waitForSelector('.walk-top .big');
+    for (const p of steps.slice(0, 40)) { await setPos(j.context, j.page, p); await closeAll(); }
+    await j.page.click('[data-action="stop-walk"]'); await j.page.click('#modal [data-action="finish-walk"]');
+    await j.page.waitForSelector('[data-action="start-walk"]');
+    expect((await j.page.locator('p.done').count()) === 0, 'niet uitgelopen route krijgt toch een vinkje');
+    // Helemaal lopen
+    await j.page.click('[data-action="start-walk"]'); await j.page.waitForSelector('.walk-top .big');
+    let done = false;
+    for (const p of steps) { await setPos(j.context, j.page, p); await closeAll(); if (await j.page.locator('#modal [data-action="finish-walk"]').count()) { done = true; break; } }
+    expect(done, 'geen aankomst');
+    expect(JSON.parse(await j.page.evaluate(() => localStorage.getItem('wwb2:log'))).length === 2, 'aankomst is niet meteen opgeschreven');
+    await j.page.click('#modal [data-action="finish-walk"]');
+    await j.page.waitForSelector('p.done');
+    expect((await j.page.textContent('p.done')).includes('Eén keer gelopen, laatst vandaag'), `regel op de route: ${await j.page.textContent('p.done')}`);
+    const log = JSON.parse(await j.page.evaluate(() => localStorage.getItem('wwb2:log')));
+    expect(log.length === 2 && log[0].full === true && log[0].km >= short.km - 0.05 && log[1].full === false && log[1].km >= 0.8 && log[1].km <= 1.2, `dagboek: ${JSON.stringify(log.map((e) => [e.km, e.full]))}`);
+    await j.page.goto(BASE + '/index.html#/gelopen');
+    await j.page.waitForSelector('.log-row');
+    expect((await j.page.locator('.log-row').count()) === 2, 'geen twee regels');
+    expect((await j.page.textContent('.totals')).includes('2 wandelingen op 1 dag'), `totaal: ${await j.page.textContent('.totals')}`);
+    expect((await j.page.textContent('#content')).includes(`1 van ${routes.length} gelopen`), 'voortgang routes klopt niet');
+    expect((await j.page.locator('.log-row').nth(1).textContent()).includes('niet uitgelopen'), 'gestopte wandeling niet gemarkeerd');
+    await audit(j.page, 'dagboek');
+    await shot(j.page, '26-dagboek');
+    await j.page.goto(BASE + '/index.html'); await j.page.waitForSelector('.card');
+    expect((await j.page.locator('.card .done').count()) === 1, 'vinkje staat niet op precies één routekaartje');
+    await j.page.goto(BASE + '/index.html#/gelopen'); await j.page.waitForSelector('.log-row');
+    await j.page.locator('.log-remove').nth(1).click();
+    await j.page.waitForSelector('#modal [data-action="log-remove-yes"]');
+    await audit(j.page, 'dagboekregel verwijderen');
+    await j.page.click('#modal [data-action="close-modal"]');
+    expect((await j.page.locator('.log-row').count()) === 2, '"Nee" verwijderde toch');
+    await j.page.locator('.log-remove').nth(1).click();
+    await j.page.click('#modal [data-action="log-remove-yes"]');
+    await j.page.waitForFunction(() => document.querySelectorAll('.log-row').length === 1);
+    expect(j.page.errors.length === 0, j.page.errors[0]);
+    await j.context.close();
+  });
+
   await check('klein scherm (iPhone SE): niets valt buiten beeld', async () => {
     await page.goto(BASE + '/index.html');
     await page.waitForSelector('.card');

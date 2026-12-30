@@ -6,6 +6,9 @@ import { generateLoops } from './generator.js';
 import { decodeNetwork } from './network.js';
 import { generateLocalLoops } from './loops.js';
 import { buildQuest, cleanQuest, monumentKinds, questScore } from './quest.js';
+import { parseWeather, weatherUrl } from './weather.js';
+import { entryFor, formatDay, summarize as summarizeLog, timesWalked } from './journal.js';
+import { canSpeak, isSpeaking, prime as primeSpeech, speak, stopSpeaking } from './speech.js';
 import * as store from './store.js';
 
 const L = window.L;
@@ -28,7 +31,7 @@ const IS_STANDALONE = window.matchMedia('(display-mode: standalone)').matches ||
 
 const state = {
   routes: [], pois: [], places: [], attribution: '',
-  preps: new Map(), along: new Map(), quests: new Map(), questKinds: [],
+  preps: new Map(), along: new Map(), quests: new Map(), questKinds: [], weather: new Map(), journal: null,
   proposals: [], proposalMeta: null, selectedProposal: 0,
   place: store.prefs.get('place', 'Geldermalsen'),
   length: store.prefs.get('length', ''),
@@ -319,6 +322,7 @@ function render() {
   switch (view) {
     case 'kaart': return renderMapView();
     case 'bewaard': return renderSaved();
+    case 'gelopen': return renderJournal();
     case 'route': return renderRoute(safeDecode(arg || ''));
     case 'maak': return renderMake();
     case 'voorstellen': return renderProposals();
@@ -327,8 +331,59 @@ function render() {
   }
 }
 
+// ---------- Wandeldagboek ----------
+
+// Het dagboek opgeteld; opnieuw berekend zodra er iets bij komt of af gaat
+function journal() {
+  if (!state.journal) {
+    const log = store.walkLog();
+    state.journal = { log, sum: summarizeLog(log, state.routes.map((r) => r.id)) };
+  }
+  return state.journal;
+}
+
+const nlKm = (v) => `${String(v).replace('.', ',')} km`;
+
+function renderJournal() {
+  setView('gelopen', { title: 'Gelopen' });
+  const { log, sum } = journal();
+  if (!log.length) {
+    $('#content').innerHTML = `<p class="empty">Nog geen wandelingen.<br>Start een wandeling: de app schrijft hem hier vanzelf bij.</p>
+      <a class="btn primary" href="#/routes">Naar de routes</a>`;
+    return;
+  }
+  const pct = sum.routesTotal ? Math.round((sum.routesDone / sum.routesTotal) * 100) : 0;
+  const goal = sum.next === null ? '' : `<p class="goal">${sum.reached ? `🎉 ${sum.reached} km gehaald. ` : ''}Nog ${nlKm(sum.toNext)} tot ${sum.next} km.</p>`;
+  const rows = log.slice(0, 200).map((e) => `<li class="log-row">
+      <div><strong>${esc(e.name)}</strong>
+        <small>${esc(formatDay(e.at))} · ${nlKm(e.km)}${e.full ? '' : ' · niet uitgelopen'}${e.questTotal ? ` · speurtocht ${e.questRight} van ${e.questTotal} goed` : ''}</small></div>
+      <button class="log-remove" data-action="log-remove" data-at="${e.at}" aria-label="Verwijder ${esc(e.name)} van ${esc(formatDay(e.at))}">✕</button></li>`).join('');
+  $('#content').innerHTML = `
+    <div class="totals">
+      <div class="total-big">${nlKm(sum.km)}</div>
+      <div>${sum.walks === 1 ? '1 wandeling' : `${sum.walks} wandelingen`} op ${sum.days === 1 ? '1 dag' : `${sum.days} dagen`}</div>
+      <div class="total-split"><span>Dit jaar <strong>${nlKm(sum.kmYear)}</strong></span><span>Deze maand <strong>${nlKm(sum.kmMonth)}</strong></span></div>
+      ${goal}
+    </div>
+    <h3 class="section-title">Routes uit de app</h3>
+    <p style="margin:0 0 6px">${sum.routesDone} van ${sum.routesTotal} gelopen</p>
+    <div class="bar" role="img" aria-label="${pct} procent van de routes gelopen"><span style="width:${pct}%"></span></div>
+    <h3 class="section-title">Wandelingen</h3>
+    <ul class="log">${rows}</ul>`;
+}
+
+// Schrijft de wandeling die nu eindigt in het dagboek. Eén keer per wandeling.
+function logWalk() {
+  if (!walk || walk.logged) return;
+  const entry = entryFor({ route: walk.route, walkedM: walk.state.walkedM, finished: walk.finished, quest: walk.quest ? questScore(walk.quest) : null });
+  if (!entry) return;
+  walk.logged = true;
+  store.addWalk(entry);
+  state.journal = null;
+}
+
 function card(route, extra = '') {
-  const where = route.place ? `Start bij ${esc(route.place)}` : '';
+  const where = `${route.place ? `Start bij ${esc(route.place)}` : ''}${journal().sum.doneIds.has(route.id) ? '<span class="done"> · ✓ gelopen</span>' : ''}`;
   return `<a class="card" href="#/route/${encodeURIComponent(route.id)}">
     <h3>${esc(route.name)}</h3>
     <div class="facts">${facts(route)}</div>
@@ -431,6 +486,8 @@ function renderRoute(id) {
     <h2>${esc(route.name)}</h2>
     <p class="facts-big">${facts(route)}</p>
     <p class="where">${route.place ? `Start bij ${esc(route.place)}` : ''}${route.operator ? ` · ${esc(route.operator)}` : ''}</p>
+    ${walkedLine(route)}
+    <div id="weather" class="weather" hidden></div>
     <div class="stack" style="margin-top:14px">
       <button class="btn primary" data-action="start-walk">Start wandeling</button>
       ${questFor(route, reversed) ? `<button class="btn quest" data-action="start-quest">🔎 Start speurtocht<small>${questFor(route, reversed).stops.length} vragen onderweg</small></button>` : ''}
@@ -444,7 +501,53 @@ function renderRoute(id) {
     ${rows ? `<ul class="poi-list">${rows}</ul>` : '<p class="empty">Geen punten bekend langs deze route.</p>'}
     ${monuments ? `<p class="where" style="margin-top:10px">🏛️ Ook ${monuments} rijksmonument${monuments > 1 ? 'en' : ''} langs de route. Ze staan klein op de kaart.</p>` : ''}
     <p class="source">${route.kind === 'eigen' || isProposal ? 'Route berekend met BRouter. ' : ''}${esc(state.attribution)}. Rijksmonumenten: RCE (CC BY 4.0).</p>`;
+  showWeather(route);
 }
+
+function walkedLine(route) {
+  const { times, last } = timesWalked(journal().log, route.id);
+  if (!times) return '';
+  return `<p class="done">✓ ${times === 1 ? 'Eén keer gelopen' : `${times} keer gelopen`}, laatst ${esc(formatDay(last))}.</p>`;
+}
+
+// ---------- Weer ----------
+
+const WEATHER_FRESH_MS = 30 * 60e3;
+
+// Haalt het weer bij de start op en zet het in beeld als ze nog op dezelfde route kijkt.
+// Lukt het niet (geen internet, server zegt nee), dan staat er gewoon geen weerblok.
+async function showWeather(route) {
+  const [lat, lng] = route.start || route.line[0];
+  const key = `${lat.toFixed(2)},${lng.toFixed(2)}`;
+  let hit = state.weather.get(key);
+  if (!hit || Date.now() - hit.at > WEATHER_FRESH_MS) {
+    if (!navigator.onLine) return;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      const res = await fetch(weatherUrl(lat, lng), { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) return;
+      const data = parseWeather(await res.json());
+      if (!data) return;
+      hit = { at: Date.now(), data };
+      state.weather.set(key, hit);
+    } catch { return; }
+  }
+  const box = document.getElementById('weather');
+  if (!box || state.currentRoute !== route || document.body.dataset.view !== 'route') return;
+  const { hours, summary } = hit.data;
+  box.innerHTML = `<strong>Weer bij de start</strong><p>${esc(summary)}</p>
+    <div class="hours">${hours.map((h) => `<div><span class="h">${h.hour} uur</span><span class="i" role="img" aria-label="${esc(h.word)}">${h.icon}</span><span class="t">${h.temp}°</span>
+      <span class="r">${h.rain > 0 ? `${String(h.rain).replace('.', ',')} mm` : 'droog'}</span></div>`).join('')}</div>
+    <small>Bron: Open-Meteo (CC BY 4.0)</small>`;
+  box.hidden = false;
+}
+
+// ---------- Voorlezen ----------
+
+const speechOn = () => canSpeak() && store.prefs.get('speech', true) !== false;
+const readButton = (text) => (canSpeak() ? `<button class="btn plain read" data-action="read" data-say="${esc(text)}">🔊 Lees voor</button>` : '');
 
 function hoursText(raw) {
   const days = { Mo: 'ma', Tu: 'di', We: 'wo', Th: 'do', Fr: 'vr', Sa: 'za', Su: 'zo', PH: 'feestdagen' };
@@ -456,7 +559,7 @@ function poiBody(poi) {
   const parts = [];
   if (typeof poi.fact === 'string' && poi.fact) {
     const by = poi.factBy === 'wikipedia' ? 'Bron: Wikipedia (CC BY-SA)' : 'Bron: Rijksmonumentenregister';
-    parts.push(`<div class="fact"><strong>Wist je dit?</strong><p>${esc(poi.fact)}</p>${
+    parts.push(`<div class="fact"><strong>Wist je dit?</strong><p>${esc(poi.fact)}</p>${readButton(poi.fact)}${
       safeUrl(poi.factUrl) ? `<a class="link" href="${esc(poi.factUrl)}" target="_blank" rel="noopener">${by}</a>` : ''}</div>`);
   } else if (poi.text) parts.push(`<p>${esc(poi.text)}</p>`);
   if (poi.hours) parts.push(`<p><strong>Open:</strong> ${esc(hoursText(poi.hours))}<br><small>Volgens OpenStreetMap, kan verouderd zijn.</small></p>`);
@@ -488,6 +591,7 @@ function showModal(html) {
 }
 
 function closeModal() {
+  stopSpeaking();
   $('#modal').hidden = true;
   $('#modal').innerHTML = '';
 }
@@ -809,7 +913,8 @@ function questionCard() {
     return `<div class="poi-card quest-card" role="dialog" aria-label="Vraag van de speurtocht">${head}
       <p class="ask">${esc(stop.q.ask)}</p>
       ${stop.q.quote ? `<p class="quote">${esc(stop.q.quote)}</p>` : ''}
-      <div class="stack">${stop.q.options.map((o, i) => `<button class="btn answer" data-action="quest-answer" data-answer="${i}">${esc(o)}</button>`).join('')}</div></div>`;
+      <div class="stack">${stop.q.options.map((o, i) => `<button class="btn answer" data-action="quest-answer" data-answer="${i}">${esc(o)}</button>`).join('')}</div>
+      ${readButton(`${stop.q.ask} ${stop.q.quote} ${stop.q.options.map((o, i) => `Antwoord ${i + 1}: ${o}.`).join(' ')}`)}</div>`;
   }
   const right = stop.q.options[stop.q.answer];
   const good = stop.given === stop.q.answer;
@@ -837,6 +942,7 @@ function showQuestEnd() {
 
 function startWalk(route, reversed, saved = null, quest = null) {
   unlockAudio();
+  if (speechOn()) primeSpeech();
   const line = prepFor(route, reversed).line;
   walk = { route, reversed, state: createWalk(line, state.pois, saved || {}), follow: true, gotFix: false, lastSave: 0, last: null, geoError: null, cards: [], quest, question: null, finished: false };
   saveWalk();
@@ -845,6 +951,8 @@ function startWalk(route, reversed, saved = null, quest = null) {
 }
 
 function endWalk() {
+  logWalk();
+  stopSpeaking();
   if (walk && walk.wakeLock) walk.wakeLock.release().catch(() => {});
   walk = null;
   store.setActiveWalk(null);
@@ -887,7 +995,7 @@ function onWalkPosition(pos, accuracy) {
       if (stopIndex >= 0) { askQuestion(stopIndex); continue; }
       walk.cards.push(ev.poi); walk.fired = (walk.fired || 0) + 1; beep('poi');
     }
-    if (ev.type === 'off') beep('off');
+    if (ev.type === 'off') { beep('off'); if (speechOn()) speak('Je bent van de route af. Kijk op de kaart.'); }
     if (ev.type === 'wrongway') {
       // Ze loopt andersom: de pijlen draaien mee
       walk.flipNote = true;
@@ -897,6 +1005,8 @@ function onWalkPosition(pos, accuracy) {
     if (ev.type === 'finish') {
       beep('finish');
       walk.finished = true;
+      logWalk();
+      if (speechOn()) speak('Je bent er!');
       if (walk.quest) {
         // Een vraag die nog openstaat mag ze eerst afmaken; daarna komt de score
         walk.cards = [];
@@ -965,6 +1075,7 @@ function paintWalk() {
       <div class="walk-next">${nextHtml}</div>
       <div class="btn-row">
         <button class="btn" data-action="recenter">Waar ben ik</button>
+        ${canSpeak() ? `<button class="btn icon" data-action="toggle-speech" aria-pressed="${speechOn()}" aria-label="${speechOn() ? 'Gesproken meldingen staan aan. Tik om uit te zetten' : 'Gesproken meldingen staan uit. Tik om aan te zetten'}">${speechOn() ? '🔊' : '🔇'}</button>` : ''}
         <button class="btn danger" data-action="stop-walk">Stop</button>
       </div>
     </div>`;
@@ -1071,6 +1182,31 @@ const actions = {
   'start-walk': () => {
     const id = state.currentRoute.id;
     startWalk(state.currentRoute, state.reversed && state.reversedFor === id);
+  },
+  read: (el) => {
+    // Nog een tik terwijl de stem bezig is: stoppen
+    if (isSpeaking()) return stopSpeaking();
+    speak(el.dataset.say || '');
+  },
+  'toggle-speech': () => {
+    const on = !speechOn();
+    store.prefs.set('speech', on);
+    if (on) speak('Gesproken meldingen staan aan.'); else stopSpeaking();
+    paintWalk();
+  },
+  'log-remove': (el) => {
+    const at = Number(el.dataset.at);
+    const entry = journal().log.find((e) => e.at === at);
+    if (!entry) return;
+    showModal(`<h2>Uit het dagboek halen?</h2><p>${esc(entry.name)}, ${esc(formatDay(entry.at))}, ${nlKm(entry.km)}.</p>
+      <button class="btn danger" data-action="log-remove-yes" data-at="${at}">Ja, verwijder</button>
+      <button class="btn primary" data-action="close-modal" style="margin-top:12px">Nee, laat staan</button>`);
+  },
+  'log-remove-yes': (el) => {
+    store.removeWalk(Number(el.dataset.at));
+    state.journal = null;
+    closeModal();
+    if (document.body.dataset.view === 'gelopen') renderJournal();
   },
   'start-quest': () => {
     const route = state.currentRoute;

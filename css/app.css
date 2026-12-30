@@ -278,3 +278,35 @@ body { overflow-wrap: anywhere; }
 .quest-pin.good { color: #fff; background: var(--green); border-color: #fff; }
 .quest-pin.bad { color: #fff; background: var(--warn); border-color: #fff; }
 .score { font-size: 1.6rem; font-weight: 800; color: var(--green-dark); }
+
+/* Weer */
+.weather { margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: #eef4fa; border: 1px solid #c6d6e6; }
+.weather p { margin: 4px 0 10px; font-size: 1.1rem; font-weight: 600; }
+.weather .hours { display: flex; gap: 4px; }
+.weather .hours > div { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+.weather .h { font-size: .8rem; color: var(--muted); white-space: nowrap; }
+.weather .i { font-size: 1.5rem; line-height: 1.2; }
+.weather .t { font-weight: 700; }
+.weather .r { font-size: .8rem; color: var(--muted); white-space: nowrap; }
+.weather small { display: block; margin-top: 8px; color: var(--muted); }
+
+/* Voorlezen */
+.btn.read { min-height: 48px; margin: 4px 0 8px; }
+.btn.icon { flex: 0 0 60px; font-size: 1.4rem; padding: 0; }
+.btn.icon[aria-pressed="false"] { background: #eee; border-color: var(--muted); }
+
+/* Wandeldagboek */
+.done { color: var(--green-dark); font-weight: 600; }
+p.done { margin: 6px 0 0; }
+.totals { padding: 16px; border-radius: 16px; background: var(--green-soft); }
+.total-big { font-size: 2.4rem; font-weight: 800; color: var(--green-dark); line-height: 1.1; }
+.total-split { display: flex; gap: 18px; flex-wrap: wrap; margin-top: 8px; }
+.goal { margin: 10px 0 0; font-weight: 600; }
+.bar { height: 16px; border-radius: 8px; background: #dcdcdc; overflow: hidden; }
+.bar span { display: block; height: 100%; min-width: 4px; background: var(--green); }
+.log { list-style: none; margin: 0; padding: 0; }
+.log-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.log-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.log-row small { display: block; color: var(--muted); }
+.log-remove { flex: none; width: 48px; height: 48px; font-size: 1.2rem; color: var(--muted); background: none; border: 2px solid var(--line); border-radius: 12px; }
+.tabs a { font-size: .95rem; }

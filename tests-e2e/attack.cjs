@@ -68,7 +68,8 @@ async function invariants(page) {
     const text = ['#topbar', '#content', '#walk', '#modal'].map((s) => { const e = document.querySelector(s); return e && vis(e) ? e.innerText : ''; }).join('\n');
     const bad = text.match(/.{0,25}(NaN|undefined|\bnull\b|Infinity|\[object|-\d+ ?(m|km)\b).{0,25}/);
     if (bad) out.push('onzin in beeld: ' + bad[0].replace(/\n/g, ' '));
-    const km = text.match(/Nog (\d[\d.,]*) km/);
+    // Alleen in de wandelmodus: in het dagboek is "Nog 400 km tot 5000 km" een gewone zin
+    const km = document.body.dataset.view === 'wandel' ? text.match(/Nog (\d[\d.,]*) km/) : null;
     if (km && parseFloat(km[1].replace('.', '').replace(',', '.')) > 60) out.push('onmogelijke afstand: ' + km[0]);
     const view = document.body.dataset.view;
     const modalOpen = !document.querySelector('#modal').hidden;
@@ -288,6 +289,29 @@ const clean = async (page, where) => { const f = await invariants(page); expect(
     expect(page.errors.length === 0, page.errors[0]);
     expect((await page.locator('#walk img, #walk script').count()) === 0, 'opmaak uit de speurtocht in de pagina');
     await context.close();
+  });
+
+  await check('dagboek in de opslag beschadigd of met scriptcode: het scherm werkt, niets wordt uitgevoerd', async () => {
+    const evil = '<img src=x onerror="window.__hacked=1">';
+    const good = { at: Date.now() - 3600e3, routeId: tricht.id, name: evil, km: 4.6, full: true, library: true };
+    const variants = ['x', '{', '7', 'null', '{"a":1}', JSON.stringify([null, 5, 'x', { at: 'nu' }, { ...good, km: 'veel' }, { ...good, at: -1 }]),
+      JSON.stringify([good, { ...good, at: good.at - 1, km: 99999 }, { ...good, at: good.at - 2, questRight: 9, questTotal: 2 }, { ...good, at: 1e300 }, { ...good, at: good.at - 3, routeId: evil }]),
+      JSON.stringify(Array.from({ length: 5000 }, (_, i) => ({ ...good, at: good.at - i * 1000 })))];
+    for (const raw of variants) {
+      const { context, page } = await open({ init: (v) => { try { localStorage.setItem('wwb2:log', v); } catch { /* lege pagina heeft geen opslag */ } }, initArg: raw });
+      for (const hash of ['#/gelopen', '#/routes', `#/route/${tricht.id}`]) {
+        await page.goto('about:blank');
+        await page.goto(`${BASE}/index.html${hash}`);
+        await page.waitForSelector('#content > *');
+        await page.waitForTimeout(150);
+        const bad = await invariants(page);
+        expect(bad.length === 0, `${raw.slice(0, 40)} op ${hash}: ${bad[0]}`);
+      }
+      expect(!(await page.evaluate(() => window.__hacked)), 'scriptcode uit het dagboek is uitgevoerd');
+      expect((await page.locator('#content img').count()) === 0, 'opmaak uit het dagboek in de pagina');
+      expect(page.errors.length === 0, `${raw.slice(0, 40)}: ${page.errors[0]}`);
+      await context.close();
+    }
   });
 
   // ---------- Willekeurig tikken ----------

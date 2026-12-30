@@ -42,10 +42,16 @@ Rondjes worden in de app zelf gemaakt, op het padennetwerk in `data/network.json
 
 Routes met genoeg punten die een feitje hebben krijgen een knop "Start speurtocht": onderweg een vraag met drie antwoorden bij elk vraagpunt, aan het eind de score. De vragen komen letterlijk uit de feitjes (`js/quest.js`).
 
+## Weer, voorlezen en dagboek
+
+- Weer bij de start van een route: zes uren vanaf nu, live uit Open-Meteo (CC BY 4.0), zonder sleutel. Zonder internet of als de dienst weigert staat er geen weerblok.
+- Voorlezen: knop bij een feitje en bij een speurtochtvraag, en een gesproken melding bij afwijken van de route. Gebruikt de stem van het toestel; uit te zetten in de wandelmodus.
+- Dagboek (tab Gelopen): elke wandeling vanaf 500 m wordt vanzelf opgeschreven. Het staat alleen op het toestel.
+
 ## Data verversen
 
 Zie `build-data/README.md`.
 
 ## Bronnen
 
-Routes en punten: © OpenStreetMap-bijdragers (ODbL). Rijksmonumenten: Rijksdienst voor het Cultureel Erfgoed (CC BY 4.0). Feitjes bij punten: Wikipedia (CC BY-SA 4.0) en het rijksmonumentenregister. Kaart en luchtfoto: Kadaster / PDOK (CC BY 4.0). Padennetwerk voor rondjes op maat: © OpenStreetMap-bijdragers (ODbL); buiten West Betuwe via BRouter.
+Routes en punten: © OpenStreetMap-bijdragers (ODbL). Rijksmonumenten: Rijksdienst voor het Cultureel Erfgoed (CC BY 4.0). Feitjes bij punten: Wikipedia (CC BY-SA 4.0) en het rijksmonumentenregister. Kaart en luchtfoto: Kadaster / PDOK (CC BY 4.0). Weer: Open-Meteo (CC BY 4.0). Padennetwerk voor rondjes op maat: © OpenStreetMap-bijdragers (ODbL); buiten West Betuwe via BRouter.

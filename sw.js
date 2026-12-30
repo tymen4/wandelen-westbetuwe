@@ -1,7 +1,7 @@
 // Service worker: de app, de bibliotheken en de routedata staan op het toestel en werken zonder internet.
 // Kaarttegels worden bewaard zodra ze bekeken zijn. Er wordt niets vooraf gedownload.
 
-const VERSION = 'v9';
+const VERSION = 'v10';
 const SHELL = `wwb-shell-${VERSION}`;
 const TILES = 'wwb-tiles-v1';
 const MAX_TILES = 1500;
@@ -9,7 +9,7 @@ const MAX_TILES = 1500;
 const FILES = [
   './', 'index.html', 'manifest.webmanifest',
   'css/app.css',
-  'js/app.js', 'js/geo.js', 'js/walk.js', 'js/score.js', 'js/generator.js', 'js/store.js', 'js/network.js', 'js/loops.js', 'js/quest.js',
+  'js/app.js', 'js/geo.js', 'js/walk.js', 'js/score.js', 'js/generator.js', 'js/store.js', 'js/network.js', 'js/loops.js', 'js/quest.js', 'js/weather.js', 'js/journal.js', 'js/speech.js',
   'vendor/leaflet.js', 'vendor/leaflet.css',
   'data/routes.json', 'data/pois.json', 'data/places.json', 'data/network.json',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',

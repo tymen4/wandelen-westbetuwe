@@ -1,5 +1,7 @@
 // Opslag op het toestel. Alles is klein (namen, lijnen van bewaarde rondjes), dus localStorage volstaat.
 
+import { cleanLog, MAX_ENTRIES } from './journal.js';
+
 const PREFIX = 'wwb2:';
 const OLD_KEY = 'wandelen-westbetuwe-routes';
 const MAX_OWN = 100;   // meer eigen routes dan dit laat de app niet zien
@@ -134,4 +136,17 @@ export function migrateOldRoutes(lengthOf) {
     if (ok) n++;
   }
   return n;
+}
+
+// Het wandeldagboek: nieuwste eerst. Wat beschadigd is valt bij het lezen weg.
+export function walkLog() {
+  return cleanLog(read('log', []));
+}
+
+export function addWalk(entry) {
+  return write('log', [entry, ...walkLog()].slice(0, MAX_ENTRIES));
+}
+
+export function removeWalk(at) {
+  return write('log', walkLog().filter((e) => e.at !== at));
 }
