@@ -2,13 +2,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { buildQuest, cleanQuest, monumentKinds, questionFor, questScore, splitSentences, QUEST_MAX, QUEST_MIN } from '../js/quest.js';
+import { buildQuest, cleanQuest, monumentKinds, questionFor, questScore, splitSentences, treeSpecies, QUEST_MAX, QUEST_MIN } from '../js/quest.js';
 import { poisAlongLine, prepareLine } from '../js/geo.js';
 
 const load = (name) => JSON.parse(fs.readFileSync(new URL(`../data/${name}.json`, import.meta.url)));
 const pois = load('pois').pois;
 const routes = load('routes').routes;
 const kinds = monumentKinds(pois);
+const species = treeSpecies(pois);
 
 // Vaste "willekeur", zodat de tests herhaalbaar zijn
 function seeded(seed) {
@@ -102,11 +103,11 @@ test('"sinds"-vraag als er niets anders is, en geen vraag zonder feitje', () => 
 });
 
 test('alle feitjes in de data: elke vraag is geldig en klopt letterlijk met de bron', () => {
-  const count = { jaar: 0, eeuw: 0, soort: 0, sinds: 0, geen: 0 };
+  const count = { jaar: 0, eeuw: 0, boom: 0, soort: 0, sinds: 0, geen: 0 };
   for (const p of pois) {
     if (!p.fact) continue;
     for (const seed of [1, 2, 3]) {
-      const q = questionFor(p, seeded(seed), kinds);
+      const q = questionFor(p, seeded(seed), kinds, species);
       if (!q) { if (seed === 1) count.geen++; continue; }
       if (seed === 1) count[q.kind]++;
       assert.equal(q.options.length, 3, p.id);
@@ -119,11 +120,17 @@ test('alle feitjes in de data: elke vraag is geldig en klopt letterlijk met de b
         // Een fout antwoord mag geen tweede goede lezing geven
         for (const [i, o] of q.options.entries()) if (i !== q.answer) assert.ok(!p.fact.includes(whole(q.quote).replace('____', o)), p.id);
       }
+      if (q.kind === 'boom') {
+        assert.equal(q.options[q.answer], p.species, p.id);
+        // Geen fout antwoord dat op de goede soort lijkt (beuk naast bruine beuk)
+        for (const [i, o] of q.options.entries()) if (i !== q.answer) assert.ok(!o.includes(p.species) && !p.species.includes(o) && !o.split(' ').pop().endsWith(p.species.split(' ').pop()) && !p.species.split(' ').pop().endsWith(o.split(' ').pop()), `${p.id}: ${q.options}`);
+      }
       if (q.kind === 'soort') assert.equal(`Rijksmonument: ${q.options[q.answer]}`, p.name);
       if (q.kind === 'sinds') assert.ok(p.fact.includes(`Rijksmonument sinds ${q.options[q.answer]}.`));
     }
   }
   assert.ok(count.jaar > 100 && count.eeuw > 100, JSON.stringify(count));
+  assert.ok(count.boom > 150, JSON.stringify(count));
   assert.ok(count.geen < 60, JSON.stringify(count));
 });
 
@@ -172,4 +179,14 @@ test('beschadigde bewaarde speurtocht wordt geweigerd', () => {
   assert.equal(broken((q) => { q.stops[2].lat = 'x'; }), null);
   assert.equal(broken((q) => { q.stops[2].q.kind = '__proto__'; }), null);
   assert.equal(broken((q) => { delete q.stops[0].q; }), null);
+});
+
+test('boomvraag: drie verschillende soorten, de goede is de soort uit het register', () => {
+  const tree = { id: 'boom1', cat: 'boom', name: 'Monumentale boom: bruine beuk', species: 'bruine beuk', fact: 'Bruine beuk, geplant tussen 1810 en 1820.' };
+  const q = questionFor(tree, seeded(2), [], ['bruine beuk', 'beuk', 'treurbeuk', 'taxus', 'zomereik', 'okkernoot']);
+  assert.equal(q.kind, 'boom');
+  assert.equal(q.options[q.answer], 'bruine beuk');
+  assert.ok(!q.options.includes('beuk') && !q.options.includes('treurbeuk'));
+  assert.equal(questionFor(tree, seeded(2), [], ['bruine beuk', 'taxus']), null);
+  assert.equal(questionFor({ ...tree, species: undefined }, seeded(2), [], ['taxus', 'zomereik', 'es']), null);
 });

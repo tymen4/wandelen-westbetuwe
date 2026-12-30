@@ -5,12 +5,14 @@ import { createWalk, muteOffRoute, nextPoi, snapshot, update as updateWalk } fro
 import { generateLoops } from './generator.js';
 import { decodeNetwork } from './network.js';
 import { generateLocalLoops } from './loops.js';
-import { buildQuest, cleanQuest, monumentKinds, questScore } from './quest.js';
+import { buildQuest, cleanQuest, monumentKinds, questScore, treeSpecies } from './quest.js';
+import { cleanSeen, hoursText, seenFor, transitUrl } from './seen.js';
 import { parseWeather, weatherUrl } from './weather.js';
 import { entryFor, formatDay, summarize as summarizeLog, timesWalked } from './journal.js';
 import { canSpeak, isSpeaking, prime as primeSpeech, speak, stopSpeaking } from './speech.js';
 import { cardProgress, fitSize, KINDS, nearestPlace, newId, PHOTO_MAX_PX, THUMB_PX } from './finds.js';
 import { addFind, getPhoto, listFinds, removeFind } from './photos.js';
+import { APP_VERSION, feedbackText, mailtoUrl, MAX_FEEDBACK, TEXT_SIZES, textSize } from './settings.js';
 import * as store from './store.js';
 
 const L = window.L;
@@ -25,6 +27,7 @@ const POI = {
   eten: ['☕', 'Eten en drinken'], boerderijwinkel: ['🍎', 'Boerderijwinkel'], uitzicht: ['🔭', 'Uitzichtpunt'],
   vogelhut: ['🐦', 'Vogelkijkhut'], molen: ['🌬️', 'Molen'], kasteel: ['🏰', 'Kasteel'], fort: ['🛡️', 'Fort'],
   kerk: ['⛪', 'Kerk'], veer: ['⛴️', 'Voetveer'], monument: ['🏛️', 'Rijksmonument'],
+  boom: ['🌳', 'Monumentale boom'], boomgaard: ['🍐', 'Boomgaard'],
 };
 const LENGTHS = { kort: [0, 5], middel: [5, 10], lang: [10, 999] };
 const HOME = [51.881, 5.286]; // Geldermalsen
@@ -64,6 +67,9 @@ async function loadData() {
   state.attribution = typeof routes.attribution === 'string' ? routes.attribution : '';
   state.pois = pois.pois.filter((q) => q && typeof q.id === 'string' && Object.hasOwn(POI, q.cat) && point(q.lat, q.lng));
   state.questKinds = monumentKinds(state.pois);
+  state.treeSpecies = treeSpecies(state.pois);
+  // De soortenlijst is een extra: zonder dat bestand werkt de rest gewoon
+  fetch('data/seen.json').then((r) => (r.ok ? r.json() : null)).then((raw) => { state.seen = cleanSeen(raw); showSeen(); }).catch(() => {});
   state.places = places.places.filter((q) => q && typeof q.name === 'string' && point(q.lat, q.lng) && q.inside && q.kind !== 'hamlet');
   if (!state.places.some((p) => p.name === state.place) && state.place !== 'Bij mij') state.place = 'Geldermalsen';
 }
@@ -108,7 +114,7 @@ function iconCounts(route) {
     if (poi.cat === 'monument') continue;
     counts[poi.cat] = (counts[poi.cat] || 0) + 1;
   }
-  const order = ['eten', 'boerderijwinkel', 'bank', 'picknick', 'kerk', 'molen', 'kasteel', 'fort', 'uitzicht', 'vogelhut', 'veer', 'toilet', 'water'];
+  const order = ['eten', 'boerderijwinkel', 'bank', 'picknick', 'kerk', 'molen', 'kasteel', 'fort', 'boom', 'boomgaard', 'uitzicht', 'vogelhut', 'veer', 'toilet', 'water'];
   return order.filter((c) => counts[c]).map((c) => `<span title="${POI[c][1]}">${POI[c][0]} ${counts[c]}</span>`).join('');
 }
 
@@ -294,9 +300,10 @@ function go(hash) {
 
 function setView(view, { title = '', back = null } = {}) {
   document.body.dataset.view = view;
+  const menu = '<button class="menu-btn" data-action="menu" aria-label="Menu met instellingen"><span aria-hidden="true">☰</span></button>';
   $('#topbar').innerHTML = back
-    ? `<button class="back" data-action="back" aria-label="Terug">‹ Terug</button><h1>${esc(title)}</h1>`
-    : `<h1>${esc(title)}</h1>`;
+    ? `<button class="back" data-action="back" aria-label="Terug">‹ Terug</button><h1>${esc(title)}</h1>${menu}`
+    : `<h1>${esc(title)}</h1>${menu}`;
   state.backTo = back || '#/routes';
   document.querySelectorAll('#tabs a').forEach((a) => a.classList.toggle('active', a.dataset.tab === (BOOK_VIEWS.includes(view) ? 'gelopen' : view)));
   $('#map-buttons').innerHTML = '';
@@ -410,6 +417,7 @@ async function renderFinds() {
     ${finds.length
     ? `<p style="margin:14px 0 8px">${finds.length === 1 ? '1 vondst' : `${finds.length} vondsten`}</p><div class="find-grid">${grid}</div>`
     : '<p class="empty">Nog geen vondsten.<br>Maak onderweg een foto van iets moois of bijzonders. Hij komt hier te staan, met de dag en de plek.</p>'}
+    ${seenFor(state.seen) ? `<button class="btn" data-action="seen" style="margin-top:14px">🐦 Vaak gezien in ${seenFor(state.seen).month}</button>` : ''}
     <h3 class="section-title">Meer speuren</h3>
     <div class="stack">${MORE.map(([what, app, url]) => `<a class="btn more" href="${url}" target="_blank" rel="noopener">${what}<small>${app} in de App Store</small></a>`).join('')}</div>
     <p class="source">Vondsten staan alleen op dit toestel. Ze gaan nergens heen, tenzij je er zelf een deelt.</p>`;
@@ -618,6 +626,8 @@ function renderRoute(id) {
       <span class="name">${esc(poi.name || label)}${sub}</span><span class="at">${formatKm(m)}</span></button></li>`;
   }).join('');
   const monuments = along.filter((x) => x.poi.cat === 'monument').length;
+  const ferries = along.filter((x) => x.poi.cat === 'veer').map((x) => x.poi);
+  const start = prep.line[0];
   const saved = route.kind ? store.ownRoutes().some((r) => r.id === route.id) : store.isSaved(route.id);
   const isProposal = id.startsWith('voorstel');
   const mapsUrl = IS_IOS
@@ -629,20 +639,45 @@ function renderRoute(id) {
     <p class="where">${route.place ? `Start bij ${esc(route.place)}` : ''}${route.operator ? ` · ${esc(route.operator)}` : ''}</p>
     ${walkedLine(route)}
     <div id="weather" class="weather" hidden></div>
+    ${ferries.map((f) => `<div class="notice ferry"><strong>⛴️ Op deze route ligt een pont${f.name && f.name !== 'Voetveer' ? `: ${esc(f.name)}` : ''}.</strong>
+      ${f.hours ? `<p>Vaart: ${esc(hoursText(f.hours))}</p><small>Volgens OpenStreetMap, kan verouderd zijn. Kijk voor vertrek of hij vaart.</small>` : '<p>De vaartijden zijn niet bekend. Kijk voor vertrek of hij vaart.</p>'}</div>`).join('')}
     <div class="stack" style="margin-top:14px">
       <button class="btn primary" data-action="start-walk">Start wandeling</button>
       ${questFor(route, reversed) ? `<button class="btn quest" data-action="start-quest">🔎 Start speurtocht<small>${questFor(route, reversed).stops.length} vragen onderweg</small></button>` : ''}
       <a class="btn" href="${mapsUrl}" target="_blank" rel="noopener">Breng mij naar de start</a>
+      <a class="btn plain" href="${transitUrl(start[0], start[1])}" target="_blank" rel="noopener">🚆 Met de bus of trein naar de start</a>
       ${route.loop ? `<button class="btn plain" data-action="reverse">Andere kant op lopen</button>` : ''}
       ${isProposal || !saved
         ? `<button class="btn plain" data-action="save">♡ Bewaar</button>`
         : `<button class="btn plain" data-action="unsave">♥ Bewaard. Tik om te verwijderen</button>`}
     </div>
+    <div id="seen" class="seen" hidden></div>
     <h3 class="section-title">Onderweg</h3>
     ${rows ? `<ul class="poi-list">${rows}</ul>` : '<p class="empty">Geen punten bekend langs deze route.</p>'}
     ${monuments ? `<p class="where" style="margin-top:10px">🏛️ Ook ${monuments} rijksmonument${monuments > 1 ? 'en' : ''} langs de route. Ze staan klein op de kaart.</p>` : ''}
-    <p class="source">${route.kind === 'eigen' || isProposal ? 'Route berekend met BRouter. ' : ''}${esc(state.attribution)}. Rijksmonumenten: RCE (CC BY 4.0).</p>`;
+    <p class="source">${route.kind === 'eigen' || isProposal ? 'Route berekend met BRouter. ' : ''}${esc(state.attribution)}. Rijksmonumenten: RCE (CC BY 4.0). Monumentale bomen: Bomenstichting (CC BY 4.0).</p>`;
   showWeather(route);
+  showSeen();
+}
+
+// Wat er deze maand vaak gemeld is in de streek: een regel op het routescherm, met de hele lijst achter een tik
+function showSeen() {
+  const box = document.getElementById('seen');
+  const now = seenFor(state.seen);
+  if (!box || !now) return;
+  box.innerHTML = `<button class="seen-row" data-action="seen"><strong>Vaak gezien in ${now.month}</strong><span>${esc(now.teaser)}</span><small>Tik voor de hele lijst</small></button>`;
+  box.hidden = false;
+}
+
+function showSeenList() {
+  const now = seenFor(state.seen);
+  if (!now) return;
+  showModal(`<h2>Vaak gezien in ${now.month}</h2>
+    <p>Deze soorten zijn in deze streek het vaakst gemeld in ${now.month}.</p>
+    ${now.groups.map((g) => `<h3 class="seen-group"><span aria-hidden="true">${g.icon}</span> ${g.label}</h3><p class="seen-names">${g.names.map(esc).join(', ')}</p>`).join('')}
+    <p class="source">Het is een telling van meldingen, geen belofte. Ook eitjes, sporen en geluiden tellen mee.<br>Bron: ${esc(now.attribution)}. Alleen voor niet-commercieel gebruik.</p>
+    <a class="btn more" href="https://apps.apple.com/nl/app/id1464543488" target="_blank" rel="noopener">Zelf iets herkennen<small>ObsIdentify in de App Store</small></a>
+    <button class="btn primary" data-action="close-modal" style="margin-top:10px">Sluiten</button>`);
 }
 
 function walkedLine(route) {
@@ -685,25 +720,89 @@ async function showWeather(route) {
   box.hidden = false;
 }
 
+// ---------- Menu, instellingen en feedback ----------
+
+function applyTextSize() {
+  document.documentElement.style.fontSize = `${TEXT_SIZES[textSize(store.prefs.get('text', 'normaal'))][1]}%`;
+}
+
+const onOff = (on) => `<span class="state">${on ? 'Aan' : 'Uit'}</span>`;
+
+function showMenu() {
+  const size = textSize(store.prefs.get('text', 'normaal'));
+  showModal(`<h2>Menu</h2>
+    <h3 class="menu-title">Tekstgrootte</h3>
+    <div class="chips" role="group" aria-label="Tekstgrootte">
+      ${Object.entries(TEXT_SIZES).map(([key, [label]]) => `<button class="chip" data-action="set-text" data-size="${key}" aria-pressed="${size === key}">${label}</button>`).join('')}</div>
+    <h3 class="menu-title">Onderweg</h3>
+    <div class="stack">
+      <button class="btn switch" data-action="set-sound" aria-pressed="${soundOn()}">Piepje bij een melding${onOff(soundOn())}</button>
+      ${canSpeak() ? `<button class="btn switch" data-action="set-speech" aria-pressed="${speechOn()}">Gesproken meldingen${onOff(speechOn())}</button>` : ''}
+    </div>
+    <h3 class="menu-title">Hulp</h3>
+    <div class="stack">
+      <button class="btn" data-action="help">Zo werkt de app</button>
+      ${IS_IOS && !IS_STANDALONE ? '<button class="btn" data-action="install-help">Op het beginscherm zetten</button>' : ''}
+      <button class="btn" data-action="feedback">💬 Vertel wat je ervan vindt</button>
+      <button class="btn" data-action="about">Over deze app</button>
+    </div>
+    <button class="btn primary" data-action="close-modal" style="margin-top:16px">Sluiten</button>`);
+}
+
+function showHelp() {
+  showModal(`<h2>Zo werkt de app</h2>
+    <dl class="help">
+      <dt>🥾 Routes</dt><dd>Kies een plaats en een lengte. Tik op een route en dan op <strong>Start wandeling</strong>. Met <strong>Maak een rondje</strong> bedenkt de app een nieuwe route.</dd>
+      <dt>🚶 Onderweg</dt><dd>De blauwe stip ben jij. De app piept bij iets moois en waarschuwt als je van de route af bent. Met 📷 bewaar je een vondst.</dd>
+      <dt>🔎 Speurtocht</dt><dd>Bij sommige routes krijg je onderweg vragen. Aan het eind zie je je score.</dd>
+      <dt>🗺️ Kaart</dt><dd>Alle routes op één kaart. Zoom in om bankjes, cafés en bomen te zien.</dd>
+      <dt>♥ Bewaard</dt><dd>Routes die je wilt onthouden, en rondjes die je zelf hebt gemaakt.</dd>
+      <dt>📔 Dagboek</dt><dd>Wat je gelopen hebt, je vondsten, en de zoekkaart van dit seizoen.</dd>
+    </dl>
+    <button class="btn primary" data-action="menu">Terug naar het menu</button>`);
+}
+
+function showAbout() {
+  showModal(`<h2>Over deze app</h2>
+    <p>Wandelen in West Betuwe, versie ${APP_VERSION}.</p>
+    <p>Wat je loopt, bewaart en fotografeert staat alleen op dit toestel. Er gaat niets naar een server.</p>
+    <p class="source" style="margin-top:8px">Routes en punten: ${esc(state.attribution)}. Rijksmonumenten: RCE (CC BY 4.0). Teksten: Wikipedia (CC BY-SA 4.0). Monumentale bomen: Bomenstichting (CC BY 4.0).
+      Kaart en luchtfoto: Kadaster, Beeldmateriaal Nederland (CC BY 4.0). Weer: Open-Meteo (CC BY 4.0). Vaak gezien: GBIF.org en Observation.org (CC BY-NC 4.0).</p>
+    <button class="btn primary" data-action="menu">Terug naar het menu</button>`);
+}
+
+function showFeedback(note = '') {
+  showModal(`<h2>Vertel wat je ervan vindt</h2>
+    <p>Wat werkt niet, wat mis je, wat vind je fijn? Schrijf het hier. Daarna kies je zelf aan wie je het stuurt.</p>
+    <label class="field"><span>Je bericht</span><textarea id="feedback-text" rows="5" maxlength="${MAX_FEEDBACK}"></textarea></label>
+    ${note ? `<p class="goal" role="status">${esc(note)}</p>` : ''}
+    <button class="btn primary" data-action="feedback-send">Verstuur</button>
+    <button class="btn plain" data-action="menu" style="margin-top:10px">Terug naar het menu</button>`);
+}
+
 // ---------- Voorlezen ----------
 
 const speechOn = () => canSpeak() && store.prefs.get('speech', true) !== false;
 const readButton = (text) => (canSpeak() ? `<button class="btn plain read" data-action="read" data-say="${esc(text)}">🔊 Lees voor</button>` : '');
 
-function hoursText(raw) {
-  const days = { Mo: 'ma', Tu: 'di', We: 'wo', Th: 'do', Fr: 'vr', Sa: 'za', Su: 'zo', PH: 'feestdagen' };
-  return raw.replace(/\b(Mo|Tu|We|Th|Fr|Sa|Su|PH)\b/g, (d) => days[d]).replace(/\boff\b/g, 'gesloten').replace(/\bclosed\b/g, 'gesloten');
+const FACT_SOURCE = {
+  wikipedia: 'Bron: Wikipedia (CC BY-SA)', rce: 'Bron: Rijksmonumentenregister',
+  bomen: 'Bron: Bomenstichting, Landelijk Register van Monumentale Bomen (CC BY 4.0)',
+  landschap: 'Bron: Landschapsatlas, Rijksdienst voor het Cultureel Erfgoed',
+};
+// De bron onder een feitje: een link als er een adres is, anders alleen de naam van de bron
+function factSource(poi) {
+  const by = FACT_SOURCE[poi.factBy] || FACT_SOURCE.rce;
+  return safeUrl(poi.factUrl) ? `<a class="link" href="${esc(poi.factUrl)}" target="_blank" rel="noopener">${by}</a>` : `<small class="by">${by}</small>`;
 }
 
 function poiBody(poi) {
   const [, label] = POI[poi.cat];
   const parts = [];
   if (typeof poi.fact === 'string' && poi.fact) {
-    const by = poi.factBy === 'wikipedia' ? 'Bron: Wikipedia (CC BY-SA)' : 'Bron: Rijksmonumentenregister';
-    parts.push(`<div class="fact"><strong>Wist je dit?</strong><p>${esc(poi.fact)}</p>${readButton(poi.fact)}${
-      safeUrl(poi.factUrl) ? `<a class="link" href="${esc(poi.factUrl)}" target="_blank" rel="noopener">${by}</a>` : ''}</div>`);
+    parts.push(`<div class="fact"><strong>Wist je dit?</strong><p>${esc(poi.fact)}</p>${readButton(poi.fact)}${factSource(poi)}</div>`);
   } else if (poi.text) parts.push(`<p>${esc(poi.text)}</p>`);
-  if (poi.hours) parts.push(`<p><strong>Open:</strong> ${esc(hoursText(poi.hours))}<br><small>Volgens OpenStreetMap, kan verouderd zijn.</small></p>`);
+  if (poi.hours) parts.push(`<p><strong>${poi.cat === 'veer' ? 'Vaart' : 'Open'}:</strong> ${esc(hoursText(poi.hours))}<br><small>Volgens OpenStreetMap, kan verouderd zijn.</small></p>`);
   if (safeUrl(poi.textSource)) parts.push(`<p><a class="link" href="${esc(poi.textSource)}" target="_blank" rel="noopener">Tekst: Wikipedia (CC BY-SA)</a></p>`);
   if (safeUrl(poi.url) && poi.url !== poi.factUrl) parts.push(`<p><a class="link" href="${esc(poi.url)}" target="_blank" rel="noopener">${poi.cat === 'monument' ? 'Bekijk in het monumentenregister' : 'Website'}</a></p>`);
   if (safeUrl(poi.monument) && poi.monument !== poi.factUrl) parts.push(`<p><a class="link" href="${esc(poi.monument)}" target="_blank" rel="noopener">Rijksmonument: bekijk in het register</a></p>`);
@@ -744,7 +843,7 @@ const ALONG = {
   eten: ['☕', 'Eten en drinken', ['eten', 'boerderijwinkel']],
   zien: ['🏰', 'Iets te zien', ['molen', 'kasteel', 'fort', 'kerk']],
   rust: ['🪑', 'Bankjes', ['bank', 'picknick']],
-  natuur: ['🔭', 'Uitzicht en vogels', ['uitzicht', 'vogelhut']],
+  natuur: ['🌳', 'Natuur', ['uitzicht', 'vogelhut', 'boom', 'boomgaard']],
 };
 const MAKE_MIN_KM = 1, MAKE_MAX_KM = 25;
 
@@ -950,7 +1049,10 @@ function unlockAudio() {
   } catch { /* geen geluid beschikbaar */ }
 }
 
+const soundOn = () => store.prefs.get('sound', true) !== false;
+
 function beep(kind) {
+  if (!soundOn()) return;
   if (!audioCtx) return;
   if (audioCtx.state !== 'running') audioCtx.resume().catch(() => {});
   const notes = kind === 'off' ? [[330, 0, 0.22], [247, 0.26, 0.3]] : kind === 'finish' ? [[523, 0, 0.16], [659, 0.18, 0.16], [784, 0.36, 0.3]] : [[659, 0, 0.16], [880, 0.2, 0.24]];
@@ -994,7 +1096,7 @@ function questFor(route, reversed) {
   const key = route.id + (reversed ? ':r' : '');
   if (!state.quests.has(key)) {
     const prep = prepFor(route, reversed);
-    const quest = buildQuest(alongFor(route, reversed), prep.total, Math.random, state.questKinds);
+    const quest = buildQuest(alongFor(route, reversed), prep.total, Math.random, state.questKinds, state.treeSpecies);
     if (quest) for (const stop of quest.stops) stop.at = pointAt(prep, stop.along);
     state.quests.set(key, quest);
   }
@@ -1060,8 +1162,7 @@ function questionCard() {
   const right = stop.q.options[stop.q.answer];
   const good = stop.given === stop.q.answer;
   const poi = state.pois.find((x) => x.id === stop.id);
-  const source = poi && safeUrl(poi.factUrl)
-    ? `<a class="link" href="${esc(poi.factUrl)}" target="_blank" rel="noopener">${poi.factBy === 'wikipedia' ? 'Bron: Wikipedia (CC BY-SA)' : 'Bron: Rijksmonumentenregister'}</a>` : '';
+  const source = poi && poi.fact ? factSource(poi) : '';
   const more = walk.quest.stops.some((x) => x.given === null);
   return `<div class="poi-card quest-card" role="dialog" aria-label="Antwoord van de speurtocht">${head}
     <p class="verdict ${good ? 'good' : 'bad'}">${good ? 'Goed!' : `Niet goed. Het was: ${esc(right)}`}</p>
@@ -1336,6 +1437,37 @@ const actions = {
     if (on) speak('Gesproken meldingen staan aan.'); else stopSpeaking();
     paintWalk();
   },
+  seen: () => showSeenList(),
+  menu: () => { if ($('#modal').hidden) state.menuFrom = document.body.dataset.view || ''; showMenu(); },
+  help: () => showHelp(),
+  about: () => showAbout(),
+  feedback: () => showFeedback(),
+  'set-text': (el) => { store.prefs.set('text', textSize(el.dataset.size)); applyTextSize(); showMenu(); map.invalidateSize(); },
+  'set-sound': () => { store.prefs.set('sound', !soundOn()); showMenu(); },
+  'set-speech': () => {
+    const on = !speechOn();
+    store.prefs.set('speech', on);
+    if (!on) stopSpeaking();
+    showMenu();
+  },
+  'feedback-send': async () => {
+    const field = $('#feedback-text');
+    const typed = field ? field.value : '';
+    const text = feedbackText(typed, { view: state.menuFrom || '' });
+    if (!text) { showFeedback('Schrijf eerst iets in het vak.'); return; }
+    if (navigator.share) {
+      try {
+        await navigator.share({ text });
+        showModal(`<h2>Dank je wel</h2><p>Je bericht is doorgegeven aan de app die je koos.</p><button class="btn primary" data-action="close-modal">Sluiten</button>`);
+      } catch {
+        // Deelvenster weggetikt: haar tekst blijft staan
+        const again = $('#feedback-text');
+        if (again) again.value = typed;
+      }
+      return;
+    }
+    location.href = mailtoUrl(text);
+  },
   'find-new': (el) => {
     state.pendingItem = el.dataset.item || null;
     state.pendingKind = null;
@@ -1548,6 +1680,7 @@ function showLoadError() {
 }
 
 async function init() {
+  applyTextSize();
   initMap();
   wire();
   try {

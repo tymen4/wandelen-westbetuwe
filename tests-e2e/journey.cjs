@@ -853,6 +853,152 @@ async function audit(page, view) {
     await j.context.close();
   });
 
+  // ---------- Natuur, pont, OV en vaak gezien ----------
+  await check('natuur en praktisch: pont met vaartijden, OV-knop, monumentale boom met bron, vaak gezien deze maand', async () => {
+    const f = await open();
+    await f.context.route(/api\.open-meteo\.com/, (r) => r.abort());
+    const { page } = f;
+    await page.goto(`${BASE}/index.html#/route/osm-11914748`);   // Rondje Beesd/Linge: een pont en een boom
+    await page.waitForSelector('[data-action="start-walk"]');
+    const ferry = await page.textContent('.notice.ferry');
+    expect(ferry.includes('Op deze route ligt een pont') && /Vaart: |vaartijden zijn niet bekend/.test(ferry), `pontmelding: ${ferry.slice(0, 160)}`);
+    expect(!/\b(Mo|Tu|We|Th|Fr|Sa|Su|PH|off)\b/.test(ferry), `Engelse dagen in de vaartijden: ${ferry}`);
+    const ov = await page.getAttribute('a[href*="travelmode=transit"]', 'href');
+    expect(/^https:\/\/www\.google\.com\/maps\/dir\/\?api=1&destination=51\.\d{5},5\.\d{5}&travelmode=transit$/.test(ov), `OV-link: ${ov}`);
+    await page.waitForSelector('#seen:not([hidden]) .seen-row');
+    const month = ['januari', 'februari', 'maart', 'april', 'mei', 'juni', 'juli', 'augustus', 'september', 'oktober', 'november', 'december'][
+      Number(new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Amsterdam' }).format(new Date()).split('-')[1]) - 1];
+    expect((await page.textContent('.seen-row strong')) === `Vaak gezien in ${month}`, 'verkeerde maand');
+    await audit(page, 'route met pont en vaak gezien');
+    await shot(page, '31-route-natuur');
+    await page.click('.seen-row');
+    await page.waitForSelector('#modal .seen-group');
+    const list = await page.textContent('#modal');
+    expect(list.includes('Vogels') && list.includes('GBIF.org') && list.includes('CC BY-NC') && list.includes('niet-commercieel'), 'lijst of bron ontbreekt');
+    expect((await page.locator('#modal .seen-group').count()) >= 2, 'minder dan twee groepen');
+    await audit(page, 'vaak gezien');
+    await shot(page, '32-vaak-gezien');
+    await page.click('#modal [data-action="close-modal"]');
+    // De boom in de lijst onderweg, met de tekst en de bron
+    await page.click('.poi-row:has-text("Monumentale boom")');
+    await page.waitForSelector('#modal .fact');
+    const tree = await page.textContent('#modal');
+    expect(tree.includes('Opgenomen in het Landelijk Register van Monumentale Bomen') && tree.includes('Bomenstichting'), `boomkaart: ${tree.slice(0, 200)}`);
+    expect((await page.getAttribute('#modal .fact a.link', 'href')).startsWith('https://bomenstichting.maps.arcgis.com/'), 'bronlink van de boom');
+    await shot(page, '33-boom');
+    await page.click('#modal [data-action="close-modal"]');
+    // Een boomgaard: tekst met de bron als naam, zonder link
+    await page.goto(`${BASE}/index.html#/route/osm-11922355`);
+    await page.waitForSelector('.poi-row');
+    expect((await page.locator('.notice.ferry').count()) === 0, 'pontmelding op een route zonder pont');
+    await page.click('.poi-row:has-text("oomgaard")');
+    await page.waitForSelector('#modal .fact .by');
+    expect((await page.textContent('#modal .fact')).includes('Hoogstamboomgaard') && (await page.textContent('#modal .fact .by')).includes('Landschapsatlas'), 'boomgaardkaart');
+    await page.click('#modal [data-action="close-modal"]');
+    // Zonder het soortenbestand werkt de rest gewoon
+    const g = await open();
+    await g.context.route(/api\.open-meteo\.com/, (r) => r.abort());
+    await g.context.route(/data\/seen\.json/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: '{"months":"stuk"}' }));
+    await g.page.goto(`${BASE}/index.html#/route/${tricht.id}`);
+    await g.page.waitForSelector('[data-action="start-walk"]');
+    await g.page.waitForTimeout(300);
+    expect(await g.page.locator('#seen').evaluate((el) => el.hidden), 'blok staat er met een kapot bestand');
+    expect(g.page.errors.length === 0, g.page.errors[0]);
+    await g.context.close();
+    expect(page.errors.length === 0, page.errors[0]);
+    await f.context.close();
+  });
+
+  // ---------- Menu ----------
+  await check('menu: tekstgrootte blijft na heropenen, piepje en stem uit en aan, uitleg, bronnen, feedback via het deelvenster en via mail', async () => {
+    const f = await open({ init: () => {
+      window.__shared = [];
+      navigator.share = (data) => { window.__shared.push(data); return window.__shareFails ? Promise.reject(new Error('weg')) : Promise.resolve(); };
+    } });
+    await f.context.route(/api\.open-meteo\.com/, (r) => r.abort());
+    const { page } = f;
+    await page.goto(BASE + '/index.html#/routes');
+    await page.waitForSelector('.card');
+    const size = () => page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+    const normal = await size();
+    await page.click('[data-action="menu"]');
+    await page.waitForSelector('#modal [data-action="set-text"]');
+    await audit(page, 'menu');
+    await shot(page, '34-menu');
+    await page.click('[data-action="set-text"][data-size="extra"]');
+    expect((await page.getAttribute('[data-size="extra"]', 'aria-pressed')) === 'true', 'grootte niet gekozen');
+    expect((await size()) > normal * 1.15, `tekst niet groter: ${await size()} tegen ${normal}`);
+    // Piepje en stem
+    expect((await page.getAttribute('[data-action="set-sound"]', 'aria-pressed')) === 'true', 'piepje staat niet standaard aan');
+    await page.click('[data-action="set-sound"]');
+    expect((await page.textContent('[data-action="set-sound"] .state')) === 'Uit', 'piepje ging niet uit');
+    await page.click('#modal [data-action="close-modal"]');
+    await audit(page, 'routes met extra grote tekst');
+    await shot(page, '35-extra-groot');
+    for (const hash of ['#/route/' + tricht.id, '#/gelopen', '#/zoekkaart', '#/maak']) {
+      await page.goto(BASE + '/index.html' + hash);
+      await page.waitForSelector('.menu-btn');
+      await page.waitForTimeout(250);
+      await audit(page, `extra grote tekst op ${hash}`);
+    }
+    await page.goto('about:blank'); await page.goto(BASE + '/index.html#/routes');
+    await page.waitForSelector('.card');
+    expect((await size()) > normal * 1.15, 'tekstgrootte is niet onthouden');
+    await page.click('[data-action="menu"]');
+    expect((await page.textContent('[data-action="set-sound"] .state')) === 'Uit', 'piepje is niet onthouden');
+    await page.click('[data-action="set-text"][data-size="normaal"]');
+    expect(Math.abs((await size()) - normal) < 0.1, 'terug naar normaal lukt niet');
+    // Uitleg en bronnen, en terug naar het menu
+    await page.click('[data-action="help"]');
+    expect((await page.textContent('#modal h2')) === 'Zo werkt de app', 'uitleg opent niet');
+    await audit(page, 'uitleg');
+    await page.click('#modal [data-action="menu"]');
+    await page.click('[data-action="about"]');
+    const about = await page.textContent('#modal');
+    expect(about.includes('versie v') && about.includes('OpenStreetMap') && about.includes('CC BY-NC') && about.includes('alleen op dit toestel'), 'bronnen of versie ontbreken');
+    await page.click('#modal [data-action="menu"]');
+    // Feedback: leeg mag niet, daarna via het deelvenster
+    await page.click('[data-action="feedback"]');
+    await page.waitForSelector('#feedback-text');
+    await audit(page, 'feedback');
+    await shot(page, '36-feedback');
+    await page.click('[data-action="feedback-send"]');
+    expect((await page.textContent('#modal [role="status"]')).includes('Schrijf eerst iets'), 'leeg bericht werd verstuurd');
+    expect((await page.evaluate(() => window.__shared.length)) === 0, 'leeg bericht gedeeld');
+    await page.fill('#feedback-text', 'De letters bij de pont zijn te klein.');
+    await page.evaluate(() => { window.__shareFails = true; });
+    await page.click('[data-action="feedback-send"]');
+    await page.waitForTimeout(150);
+    expect((await page.inputValue('#feedback-text')) === 'De letters bij de pont zijn te klein.', 'tekst weg na een weggetikt deelvenster');
+    await page.evaluate(() => { window.__shareFails = false; });
+    await page.click('[data-action="feedback-send"]');
+    await page.waitForFunction(() => document.querySelector('#modal h2')?.textContent === 'Dank je wel');
+    const shared = await page.evaluate(() => window.__shared[window.__shared.length - 1]);
+    expect(/^De letters bij de pont zijn te klein\.\n\n\(Wandel-app West Betuwe v\d+, scherm routes\)$/.test(shared.text), `gedeeld: ${JSON.stringify(shared)}`);
+    expect(Object.keys(shared).length === 1, 'meer dan alleen tekst gedeeld');
+    await page.click('#modal [data-action="close-modal"]');
+    // Het menu is er op elk scherm met een kop, en niet tijdens het wandelen
+    for (const hash of ['#/kaart', '#/bewaard', '#/gelopen', '#/vondsten', '#/route/' + tricht.id]) {
+      await page.goto(BASE + '/index.html' + hash);
+      await page.waitForSelector('.menu-btn');
+    }
+    expect(page.errors.length === 0, page.errors[0]);
+    await f.context.close();
+
+    // Zonder deelvenster: een mail zonder ontvanger
+    const g = await open({ init: () => { delete Navigator.prototype.share; navigator.share = undefined; } });
+    await g.context.route(/api\.open-meteo\.com/, (r) => r.abort());
+    await g.page.goto(BASE + '/index.html#/routes');
+    await g.page.waitForSelector('.card');
+    await g.page.click('[data-action="menu"]'); await g.page.click('[data-action="feedback"]');
+    await g.page.fill('#feedback-text', 'Mooi & fijn');
+    // De app opent een mail zonder ontvanger. Dat laadt geen pagina; de inhoud van het adres is in de rekentests bewaakt.
+    await g.page.click('[data-action="feedback-send"]');
+    await g.page.waitForTimeout(200);
+    expect(g.page.errors.length === 0, g.page.errors[0]);
+    await g.context.close();
+  });
+
   // ---------- Vondsten en zoekkaart ----------
   await check('vondsten: foto maken, soort en tekst kiezen, bewaren, terugvinden na heropenen, groot bekijken, verwijderen met bevestiging', async () => {
     const f = await open();

@@ -11,7 +11,7 @@ const THIS_YEAR = 2026;
 const CENTURY_WORDS = ['elfde', 'twaalfde', 'dertiende', 'veertiende', 'vijftiende', 'zestiende', 'zeventiende', 'achttiende', 'negentiende', 'twintigste'];
 const ABBREVIATIONS = new Set(['ca', 'o.a', 'st', 'nr', 'ds', 'bijv', 'jhr', 'mr', 'dr', 'ir', 'v.chr', 'n.chr', 'resp', 'blz', 'evt', 'c.q', 'd.w.z', 'enz', 'ong', 'circa', 'no']);
 const SIGHTS = new Set(['kerk', 'molen', 'fort', 'kasteel']);
-const KIND_WEIGHT = { jaar: 2, eeuw: 1.5, soort: 1, sinds: 0.5 };
+const KIND_WEIGHT = { jaar: 2, eeuw: 1.5, boom: 2, soort: 1, sinds: 0.5 };
 
 // Knipt tekst in zinnen, zonder te knippen na een afkorting, een voorletter of een rangnummer.
 export function splitSentences(text) {
@@ -111,8 +111,25 @@ function centuryQuestion(sentence) {
 
 // De vraag bij één punt, of null als er geen eerlijke vraag te maken is.
 // `kinds` is de lijst soorten monumenten in de data, voor de foute antwoorden bij een soortvraag.
-export function questionFor(poi, rand = Math.random, kinds = []) {
+// `species` is de lijst boomsoorten in de data, voor de foute antwoorden bij een boomvraag.
+export function questionFor(poi, rand = Math.random, kinds = [], species = []) {
   if (!poi || typeof poi.fact !== 'string' || !poi.fact) return null;
+  if (poi.cat === 'boom') {
+    // Een kijkvraag: ze staat voor de boom. Foute antwoorden zijn andere soorten uit het register,
+    // en nooit een soort waarvan de naam in de goede zit of andersom (beuk en bruine beuk).
+    const own = typeof poi.species === 'string' ? poi.species : '';
+    const last = (k) => k.split(' ').pop();
+    const others = [...new Set(species)].filter((k) => k !== own && !k.includes(own) && !own.includes(k)
+      && !last(k).endsWith(last(own)) && !last(own).endsWith(last(k)));
+    if (!own || others.length < 2) return null;
+    const wrong = [];
+    for (let tries = 0; tries < 40 && wrong.length < 2; tries++) {
+      const other = pick(others, rand);
+      if (!wrong.includes(other)) wrong.push(other);
+    }
+    if (wrong.length < 2) return null;
+    return { kind: 'boom', ask: 'Hier staat een monumentale boom. Welke soort is het volgens het bomenregister?', quote: '', ...threeOptions(own, wrong, (a, b) => a.localeCompare(b, 'nl')) };
+  }
   const sentences = splitSentences(poi.fact);
   const body = sentences.filter((s) => !/^Rijksmonument sinds \d{4}\.$/.test(s));
   const allYears = (poi.fact.match(/\b\d{4}\b/g) || []).map(Number);
@@ -152,12 +169,19 @@ export function monumentKinds(pois) {
   return [...kinds];
 }
 
+// De boomsoorten die in de data voorkomen
+export function treeSpecies(pois) {
+  const out = new Set();
+  for (const p of pois) if (p.cat === 'boom' && typeof p.species === 'string' && p.species) out.add(p.species);
+  return [...out];
+}
+
 // Kiest de punten van de speurtocht, verspreid over de route. `along` is de uitkomst van poisAlongLine.
 // Geeft { stops: [...] } of null als er te weinig punten met een vraag zijn.
-export function buildQuest(along, totalM, rand = Math.random, kinds = []) {
+export function buildQuest(along, totalM, rand = Math.random, kinds = [], species = []) {
   const candidates = [];
   for (const { poi, along: at } of along) {
-    const q = questionFor(poi, rand, kinds);
+    const q = questionFor(poi, rand, kinds, species);
     if (!q) continue;
     const weight = (SIGHTS.has(poi.cat) ? 3 : 0) + KIND_WEIGHT[q.kind] + rand();
     candidates.push({ id: poi.id, name: poi.name || '', cat: poi.cat, lat: poi.lat, lng: poi.lng, along: at, q, weight });

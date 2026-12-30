@@ -54,6 +54,14 @@ Routes met genoeg punten die een feitje hebben krijgen een knop "Start speurtoch
 - Zoekkaart: twaalf dingen om te vinden per seizoen, af te vinken met een foto. De lijst is eigen tekst (`js/finds.js`).
 - Links naar ObsIdentify, Geocaching en Adventure Lab in de App Store. Er wordt geen data van die diensten gebruikt.
 
+## Natuur, pont, OV en menu
+
+- Monumentale bomen (162 punten) en hoogstamboomgaarden (13) als punten onderweg. Bomen: Landelijk Register van Monumentale Bomen van de Bomenstichting (CC BY 4.0). Boomgaarden: Landschapsatlas van de RCE (publiek domein volgens data.overheid.nl). Bij een boom hoort een speurtochtvraag over de soort.
+- Ligt er een pont op de route, dan staat dat boven de startknop, met de vaartijden uit OpenStreetMap in het Nederlands.
+- Knop voor reisadvies met bus of trein naar de start (Google Maps).
+- Vaak gezien deze maand: per maand de meest gemelde vogels, planten, vlinders, libellen en zoogdieren in het gebied, uit GBIF.org (2016 tot en met 2025). Van die meldingen valt 94% onder CC BY-NC 4.0 (Observation.org): deze lijst is alleen voor niet-commercieel gebruik.
+- Menu (knop rechtsboven): tekstgrootte, piepje en gesproken meldingen aan of uit, uitleg, bronnen, en feedback. Feedback gaat via het deelvenster van de telefoon naar wie de gebruiker kiest; er staat geen adres in de code.
+
 ## Data verversen
 
 Zie `build-data/README.md`.

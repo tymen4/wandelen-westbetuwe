@@ -208,6 +208,15 @@ def main():
     from facts import add_facts, load_inputs
     fact_stats = add_facts(pois, *load_inputs())
     print("feitjes:", fact_stats)
+    # Bomen en boomgaarden hebben hun tekst al uit de eigen bron: na de feitjes toevoegen
+    from nature import build_orchards, build_seen, build_trees
+    nature = []
+    if (CACHE / "trees.json").exists():
+        nature += build_trees(load("trees"), ring, BUFFER_M)
+    if (CACHE / "orchards.json").exists():
+        nature += build_orchards(load("orchards"), ring, BUFFER_M)
+    print(f"natuur: {sum(p['cat'] == 'boom' for p in nature)} bomen, {sum(p['cat'] == 'boomgaard' for p in nature)} boomgaarden")
+    pois = sorted(pois + nature, key=lambda p: (p["cat"], p["lat"], p["lng"]))
     today = date.today().isoformat()
     write("routes.json", {
         "generated": today,
@@ -216,9 +225,17 @@ def main():
     })
     write("pois.json", {
         "generated": today,
-        "attribution": "© OpenStreetMap-bijdragers (ODbL), Rijksdienst voor het Cultureel Erfgoed (CC BY 4.0), Wikipedia (CC BY-SA 4.0)",
+        "attribution": "© OpenStreetMap-bijdragers (ODbL), Rijksdienst voor het Cultureel Erfgoed (CC BY 4.0), "
+                       "Wikipedia (CC BY-SA 4.0), Bomenstichting (CC BY 4.0)",
         "pois": pois,
     })
+    if (CACHE / "seen.json").exists():
+        raw = load("seen")
+        write("seen.json", {
+            "generated": today, "fetched": raw.get("fetched"), "years": raw.get("years"),
+            "attribution": "GBIF.org, waarnemingen 2016 tot en met 2025, grotendeels van Observation.org (CC BY-NC 4.0)",
+            "months": build_seen(raw),
+        })
     write("places.json", {"places": [p for p in places if p["kind"] != "hamlet" or p["inside"]]})
     print(f"\n{len(routes)} routes, {sum(r['loop'] for r in routes)} rondjes, {len(pois)} POI's")
     if rejected:

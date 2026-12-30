@@ -341,3 +341,31 @@ input[type="text"] { width: 100%; min-height: 56px; padding: 0 14px; font: inher
 .btn.more { flex-direction: column; text-decoration: none; }
 .btn.more small { display: block; font-weight: 400; font-size: .9rem; color: var(--muted); }
 .modal .box { max-height: 92vh; overflow-y: auto; }
+
+/* Pont op de route, vaak gezien */
+.notice.ferry { margin-top: 12px; }
+.notice.ferry p { margin: 4px 0; }
+.seen { margin-top: 18px; }
+.seen-row {
+  display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 56px; padding: 12px 14px; text-align: left;
+  font: inherit; color: var(--ink); background: var(--card); border: 2px solid var(--line); border-radius: 14px;
+}
+.seen-row small { color: var(--muted); }
+.seen-group { margin: 14px 0 2px; font-size: 1.05rem; }
+.seen-names { margin: 0; }
+.fact .by { display: block; margin-top: 6px; color: var(--muted); }
+
+/* Menu met instellingen */
+.topbar .menu-btn {
+  flex: 0 0 auto; min-width: 48px; min-height: 48px; font-size: 1.6rem; line-height: 1; color: #fff;
+  background: transparent; border: 2px solid rgba(255,255,255,.55); border-radius: 12px;
+}
+.menu-title { margin: 16px 0 8px; }
+.btn.switch { justify-content: space-between; text-align: left; }
+.btn.switch .state { font-weight: 700; color: var(--muted); }
+.btn.switch[aria-pressed="true"] .state { color: var(--green); }
+.help dt { font-weight: 700; margin-top: 12px; }
+.help dd { margin: 2px 0 0; }
+textarea { width: 100%; padding: 12px 14px; font: inherit; color: var(--ink); background: var(--card); border: 2px solid var(--line); border-radius: 14px; resize: vertical; }
+/* Een lange titel mag de kop niet hoger maken dan twee regels: anders dekt hij de knoppen eronder af */
+.topbar h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; min-width: 0; }

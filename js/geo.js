@@ -110,7 +110,7 @@ export function pointAt(prep, along) {
 // Hoe dicht een POI bij de lijn moet liggen om bij de route te horen, per categorie, in meters.
 export const POI_RANGE = {
   bank: 40, picknick: 40, eten: 150, boerderijwinkel: 150, toilet: 100, water: 100,
-  uitzicht: 75, vogelhut: 75, molen: 150, kasteel: 150, fort: 150, kerk: 100, veer: 30, monument: 50,
+  uitzicht: 75, vogelhut: 75, molen: 150, kasteel: 150, fort: 150, kerk: 100, veer: 30, monument: 50, boom: 40, boomgaard: 100,
 };
 
 // Categorieën die tijdens het wandelen geen melding geven.
