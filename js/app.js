@@ -70,7 +70,7 @@ async function loadData() {
   state.questKinds = monumentKinds(state.pois);
   state.treeSpecies = treeSpecies(state.pois);
   // De soortenlijst is een extra: zonder dat bestand werkt de rest gewoon
-  fetch('data/species.json').then((r) => (r.ok ? r.json() : null)).then((raw) => { state.book = cleanBook(raw); if (BOOK_NATURE.includes(document.body.dataset.view)) render(); }).catch(() => {});
+  fetch('data/species.json').then((r) => (r.ok ? r.json() : null)).then((raw) => { state.book = cleanBook(raw); keepPhotos(); if (BOOK_NATURE.includes(document.body.dataset.view)) render(); }).catch(() => {});
   fetch('data/seen.json').then((r) => (r.ok ? r.json() : null)).then((raw) => { state.seen = cleanSeen(raw); showSeen(); }).catch(() => {});
   state.places = places.places.filter((q) => q && typeof q.name === 'string' && point(q.lat, q.lng) && q.inside && q.kind !== 'hamlet');
   if (!state.places.some((p) => p.name === state.place) && state.place !== 'Bij mij') state.place = 'Geldermalsen';
@@ -445,6 +445,25 @@ async function renderCard() {
 
 // ---------- Natuurboekje ----------
 
+// Zet de foto's van het boekje op het toestel, één voor één, zodat het boekje ook zonder internet werkt.
+// De service worker bewaart elke foto die langskomt. Niet bij een spaarzame verbinding.
+async function keepPhotos() {
+  if (state.keeping || !state.book || !('caches' in window) || !navigator.serviceWorker?.controller) return;
+  if (!navigator.onLine || navigator.connection?.saveData) return;
+  state.keeping = true;
+  try {
+    const cache = await caches.open('wwb-soorten-v1');
+    for (const sp of state.book.species) {
+      if (!sp.photo || await cache.match(sp.photo.src)) continue;
+      if (!navigator.onLine) break;
+      const res = await fetch(sp.photo.src).catch(() => null);
+      if (!res) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  } catch { /* zonder opslag werkt het boekje met internet */ }
+  state.keeping = false;
+}
+
 const speciesTile = (sp) => `<a class="species-tile" href="#/soort/${sp.id}">
   ${sp.photo ? `<img src="${esc(sp.photo.src)}" alt="" loading="lazy">` : `<span class="no-thumb" aria-hidden="true">${SEEN_GROUPS[sp.group][0]}</span>`}
   <span class="cap">${esc(sp.name)}</span></a>`;
@@ -463,7 +482,7 @@ function renderNature(arg) {
     <div class="chips group-chips" role="group" aria-label="Soort natuur">
       ${groups.map((g) => `<a class="chip" href="#/natuur/${g}" aria-current="${g === group}"><span aria-hidden="true">${SEEN_GROUPS[g][0]}</span> ${SEEN_GROUPS[g][1]}</a>`).join('')}</div>
     ${page.now.length ? `<h3 class="section-title">Vaak gezien in ${page.month}</h3><div class="species-grid">${page.now.map(speciesTile).join('')}</div>` : ''}
-    ${page.later.length ? `<h3 class="section-title">${page.now.length ? 'In andere maanden' : SEEN_GROUPS[group][1]}</h3><div class="species-grid">${page.later.map(speciesTile).join('')}</div>` : ''}
+    ${page.later.length ? `<h3 class="section-title">${page.now.length ? `Meer ${SEEN_GROUPS[group][1].toLowerCase()}` : SEEN_GROUPS[group][1]}</h3><div class="species-grid">${page.later.map(speciesTile).join('')}</div>` : ''}
     <p class="source">Bron: GBIF.org en Observation.org (CC BY-NC), Wikipedia (CC BY-SA), iNaturalist.</p>`;
 }
 
@@ -1697,6 +1716,7 @@ function wire() {
   };
   window.addEventListener('resize', net);
   window.addEventListener('online', net);
+  window.addEventListener('online', () => keepPhotos());
   window.addEventListener('offline', net);
   net();
   document.addEventListener('visibilitychange', () => {

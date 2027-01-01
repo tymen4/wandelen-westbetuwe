@@ -238,7 +238,8 @@ def main():
         })
     if (CACHE / "species.json").exists() and (CACHE / "seen.json").exists():
         photos = OUT / "soorten"
-        book = build_species(load("species"), load("seen"), lambda key: (photos / f"{key}.jpg").exists())
+        book = build_species(load("species"), load("seen"), lambda key: (photos / f"{key}.jpg").exists(),
+                             load("yearlist") if (CACHE / "yearlist.json").exists() else None)
         write("species.json", {
             "generated": today,
             "attribution": "Teksten: Wikipedia (CC BY-SA 4.0). Foto's: iNaturalist, per foto de maker en de licentie.",

@@ -29,6 +29,12 @@
   "by": "SteveM4560",
   "page": "https://www.inaturalist.org/photos/269203776"
  },
+ "Macroglossum stellatarum": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/433843206/large.jpg",
+  "license": "CC BY-NC",
+  "by": "cjmatheson",
+  "page": "https://www.inaturalist.org/photos/433843206"
+ },
  "Maniola jurtina": {
   "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/8118439/large.jpg",
   "license": "CC BY",
@@ -40,6 +46,12 @@
   "license": "CC BY",
   "by": "SteveM4560",
   "page": "https://www.inaturalist.org/photos/263857976"
+ },
+ "Pieris brassicae": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/539637381/large.jpg",
+  "license": "CC BY-NC",
+  "by": "pollymakes",
+  "page": "https://www.inaturalist.org/photos/539637381"
  },
  "Pieris napi": {
   "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/566295532/large.jpg",
@@ -64,5 +76,11 @@
   "license": "CC BY-NC",
   "by": "Татьяна Гилязова",
   "page": "https://www.inaturalist.org/photos/772629803"
+ },
+ "Troglodytes troglodytes": {
+  "url": "https://inaturalist-open-data.s3.amazonaws.com/photos/129432482/large.jpg",
+  "license": "CC BY-NC",
+  "by": "Qiuhan Zhang",
+  "page": "https://www.inaturalist.org/photos/129432482"
  }
 }

@@ -98,10 +98,37 @@ def seen():
     return {"fetched": time.strftime("%Y-%m-%d"), "bbox": BBOX, "years": YEARS, "licenses": licenses, "months": months}
 
 
+# Het natuurboekje: per groep de meest gemelde soorten over het hele jaar, naast de lijsten per maand
+BOOK_TOP = {"vogels": 70, "planten": 70, "vlinders": 30, "libellen": 20, "zoogdieren": 12}
+
+
+def year_list():
+    s, w, n, e = BBOX
+    polygon = f"POLYGON(({w} {s},{e} {s},{e} {n},{w} {n},{w} {s}))"
+    out = {}
+    for group, (name, rank, _) in GROUPS.items():
+        m = get_json(f"{GBIF}/species/match?" + urllib.parse.urlencode({"name": name, "rank": rank}))
+        if m.get("matchType") != "EXACT" or m.get("canonicalName") != name:
+            raise RuntimeError(f"groep {name} niet gevonden bij GBIF: {m}")
+        q = {"geometry": polygon, "year": YEARS, "occurrenceStatus": "PRESENT", "basisOfRecord": "HUMAN_OBSERVATION", "limit": 0,
+             "taxonKey": m["usageKey"], "facet": "speciesKey", "facetLimit": BOOK_TOP[group] * 2}
+        rows = []
+        for c in get_json(f"{GBIF}/occurrence/search?" + urllib.parse.urlencode(q))["facets"][0]["counts"]:
+            if c["count"] < MIN_RECORDS or len(rows) >= BOOK_TOP[group]:
+                break
+            sp = get_json(f"{GBIF}/species/{c['name']}")
+            nl = dutch_name(c["name"])
+            if nl and sp.get("rank") == "SPECIES":
+                rows.append({"key": int(c["name"]), "name": nl, "sci": sp.get("canonicalName") or sp.get("scientificName"), "n": c["count"]})
+        out[group] = rows
+        print(f"{group}: {len(rows)} soorten")
+    return {"fetched": time.strftime("%Y-%m-%d"), "bbox": BBOX, "years": YEARS, "groups": out}
+
+
 def main():
     force = "--force" in sys.argv
     CACHE.mkdir(exist_ok=True)
-    jobs = {"trees": lambda: wfs("monumentale_bomen"), "orchards": lambda: wfs("hoogstamboomgaarden"), "seen": seen}
+    jobs = {"trees": lambda: wfs("monumentale_bomen"), "orchards": lambda: wfs("hoogstamboomgaarden"), "seen": seen, "yearlist": year_list}
     for name, job in jobs.items():
         path = CACHE / f"{name}.json"
         if path.exists() and not force:

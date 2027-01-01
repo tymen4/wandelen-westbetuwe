@@ -1,7 +1,7 @@
 // Service worker: de app, de bibliotheken en de routedata staan op het toestel en werken zonder internet.
 // Kaarttegels worden bewaard zodra ze bekeken zijn. Er wordt niets vooraf gedownload.
 
-const VERSION = 'v13';
+const VERSION = 'v14';
 const SHELL = `wwb-shell-${VERSION}`;
 const TILES = 'wwb-tiles-v1';
 const MAX_TILES = 1500;

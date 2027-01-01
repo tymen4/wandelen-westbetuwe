@@ -8,12 +8,16 @@ import io
 import json
 import re
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image
+
+from nature import lively
 
 ROOT = Path(__file__).parent
 CACHE = ROOT / "cache"
@@ -29,8 +33,12 @@ TEXT_MIN, TEXT_MAX = 350, 900
 # of de soort staat bij iNaturalist onder een andere wetenschappelijke naam.
 OVERRIDES = json.loads((ROOT / "species_photos.json").read_text(encoding="utf-8"))
 # Soorten waarvan het Wikipedia-artikel een andere titel heeft dan de naam in de lijst
-TITLES = {"Dotterbloem": ["Gewone dotterbloem"], "Sigorei": ["Wilde cichorei"], "Glassnijder": ["Glassnijder (libel)"],
-          "Grote stekelnoot": ["Stekelnoot"], "Bever": ["Europese bever", "Bever (dier)"], "Jakobskruiskruid en duinkruiskruid": ["Jakobskruiskruid"]}
+TITLES = {"Dotterbloem": ["Gewone dotterbloem"], "Sigorei": ["Wilde cichorei"], "Glassnijder": ["Glassnijder (libel)", "Glassnijder (insect)"],
+          "Grote stekelnoot": ["Stekelnoot", "Late stekelnoot"], "Bever": ["Europese bever", "Bever (dier)"],
+          "Grote canadese gans": ["Canadese gans", "Grote Canadese gans"], "Ijsvogel": ["IJsvogel"], "Getande weegbree en grote weegbree": ["Grote weegbree"],
+          "Gewone paardenbloem": ["Paardenbloem"], "Glanshaver": ["Frans raaigras", "Glanshaver (soort)"], "Peen": ["Wilde peen", "Peen (plant)"],
+          "Kattendoorn + kruipend stalkruid": ["Kattendoorn", "Kruipend stalkruid"], "Gewone vos": ["Vos (dier)", "Vos"],
+          "Brandnetelbladroller": ["Brandnetelmot", "Anthophila fabriciana"], "Jakobskruiskruid en duinkruiskruid": ["Jakobskruiskruid"]}
 SUFFIXES = ["", " (plant)", " (vogel)", " (dier)", " (vlinder)", " (soort)", " (libel)", " (zoogdier)"]
 
 
@@ -94,6 +102,9 @@ def intro(text):
             if out:
                 break          # een kopje: de inleiding is voorbij
             continue
+        para = lively(para)
+        if not para:
+            continue
         out = f"{out}\n\n{para}" if out else para
         if len(out) >= TEXT_MIN:
             break
@@ -133,12 +144,23 @@ def main():
         for group, rows in groups.items():
             for r in rows:
                 species.setdefault(str(r["key"]), {"name": r["name"], "sci": r["sci"], "group": group})
-    for i, (key, sp) in enumerate(sorted(species.items())):
-        if key in done and "--force" not in sys.argv:
-            continue
+    extra = CACHE / "yearlist.json"
+    if extra.exists():
+        for group, rows in json.loads(extra.read_text(encoding="utf-8"))["groups"].items():
+            for r in rows:
+                species.setdefault(str(r["key"]), {"name": r["name"], "sci": r["sci"], "group": group})
+    text_only = "--text" in sys.argv     # alleen de teksten opnieuw, de foto's blijven
+    lock = threading.Lock()
+
+    def one(item):
+        i, (key, sp) = item
+        if key in done and "--force" not in sys.argv and not text_only:
+            return
         entry = dict(sp)
         try:
-            photo = find_photo(sp["sci"])
+            photo = None if (text_only and key in done) else find_photo(sp["sci"])
+            if text_only and key in done and "photo" in done[key]:
+                entry["photo"] = done[key]["photo"]
             if photo:
                 save_photo(photo["url"], PHOTOS / f"{key}.jpg")
                 entry["photo"] = {k: photo[k] for k in ("license", "by", "page")}
@@ -147,11 +169,15 @@ def main():
             if text:
                 entry.update(text)
         except Exception as exc:  # noqa: BLE001
-            print(f"  {sp['name']}: {exc}", file=sys.stderr)
-            continue
-        done[key] = entry
-        print(f"{i + 1}/{len(species)} {sp['name']}: foto {'ja' if 'photo' in entry else 'nee'}, tekst {'ja' if 'text' in entry else 'nee'}")
-        path.write_text(json.dumps(done, ensure_ascii=False), encoding="utf-8")
+            print(f"  {sp['name']}: {exc}", file=sys.stderr, flush=True)
+            return
+        with lock:
+            done[key] = entry
+            print(f"{i + 1}/{len(species)} {sp['name']}: foto {'ja' if 'photo' in entry else 'nee'}, tekst {'ja' if 'text' in entry else 'nee'}", flush=True)
+            path.write_text(json.dumps(done, ensure_ascii=False), encoding="utf-8")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(one, enumerate(sorted(species.items()))))
     print(f"{len(done)} soorten, {sum('photo' in e for e in done.values())} met foto, {sum('text' in e for e in done.values())} met tekst")
 
 

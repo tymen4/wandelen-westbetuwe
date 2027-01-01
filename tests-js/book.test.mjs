@@ -9,14 +9,13 @@ const book = cleanBook(raw);
 
 test('het echte boekje: elke soort heeft een foto op schijf met maker en licentie, bijna elke soort een tekst', () => {
   assert.equal(book.species.length, raw.species.length);
-  assert.ok(book.species.length >= 120);
+  assert.ok(book.species.length >= 180, `${book.species.length} soorten`);
   let texts = 0;
   for (const sp of book.species) {
     assert.ok(sp.photo, `${sp.name}: geen foto`);
     assert.ok(fs.existsSync(new URL(`../${sp.photo.src}`, import.meta.url)), `${sp.name}: bestand ontbreekt`);
     assert.ok(sp.photo.by, `${sp.name}: geen maker`);
-    assert.match(photoCredit(sp.photo), /^Foto: .+, CC (BY|BY-SA|BY-NC|BY-NC-SA)$/);
-    assert.ok(sp.months.length >= 1, sp.name);
+    assert.match(photoCredit(sp.photo), /^Foto: .+, CC(0| BY| BY-SA| BY-NC| BY-NC-SA)$/);
     if (sp.text) {
       texts++;
       assert.ok(sp.text.length >= 60 && sp.text.length <= 900, `${sp.name}: ${sp.text.length} tekens`);
@@ -63,6 +62,7 @@ test('groep: eerst de soorten van deze maand, dan de rest, op naam', () => {
   assert.equal(page.month, 'mei');
   assert.ok(page.now.some((sp) => sp.name === 'Koekoek'));
   assert.ok(page.later.length > 0 && page.later.every((sp) => !sp.months.includes(5)));
+  assert.ok(book.species.some((sp) => sp.months.length === 0), 'geen soorten uit de jaarlijst');
   assert.deepEqual(page.now.map((sp) => sp.name), [...page.now.map((sp) => sp.name)].sort((a, b) => a.localeCompare(b, 'nl')));
   assert.deepEqual(groupsOf(book), Object.keys(SEEN_GROUPS));
   assert.deepEqual(groupPage(null, 'vogels').now, []);

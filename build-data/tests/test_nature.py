@@ -67,14 +67,15 @@ def test_seen_names_only_no_duplicates_all_months():
     assert sorted(seen) == sorted(str(m) for m in range(1, 13))
     assert seen["5"] == {"vogels": ["Blauwe reiger", "Koekoek"]}
     assert seen["1"] == {}
-    assert clean_name("  Jakobskruiskruid  en Duinkruiskruid ") == "Jakobskruiskruid en duinkruiskruid"
+    assert clean_name("  Jakobskruiskruid  en Duinkruiskruid ") == "Jakobskruiskruid"
+    assert clean_name("  GROTE  zilverreiger ") == "Grote zilverreiger"
 
 
 def test_species_book():
     seen = {"months": {"5": {"vogels": [{"key": 1, "name": "Koekoek"}, {"key": 2, "name": "Blauwe Reiger"}]},
                        "6": {"vogels": [{"key": 1, "name": "Koekoek"}], "planten": [{"key": 3, "name": "Riet"}]}}}
     cache = {
-        "1": {"name": "Koekoek", "sci": "Cuculus canorus", "group": "vogels", "text": "De koekoek is een vogel.",
+        "1": {"name": "Koekoek", "sci": "Cuculus canorus", "group": "vogels", "text": "De koekoek is een vogel die zijn eieren in het nest van een andere vogel legt. De wetenschappelijke naam werd in 1758 gepubliceerd door Linnaeus.",
               "url": "https://nl.wikipedia.org/wiki/Koekoek", "photo": {"by": "Jan", "license": "CC BY", "page": "https://www.inaturalist.org/photos/9"}},
         "2": {"name": "Blauwe Reiger", "sci": "Ardea cinerea", "group": "vogels", "text": "Tekst", "url": "javascript:alert(1)",
               "photo": {"by": "x", "license": "CC BY", "page": "https://example.org/9"}},
@@ -87,5 +88,9 @@ def test_species_book():
     assert [sp["name"] for sp in book] == ["Blauwe reiger", "Koekoek", "Riet"]
     koekoek = book[1]
     assert koekoek["months"] == [5, 6] and koekoek["textUrl"].endswith("/Koekoek") and koekoek["photo"]["by"] == "Jan"
+    assert koekoek["text"].endswith("vogel legt.")             # de droge zin is weg
     assert "text" not in book[0] and "photo" not in book[0]      # geen gewone bronlink: tekst en foto vallen weg
     assert "photo" not in book[2] and book[2]["months"] == [6]   # foto ontbreekt op schijf
+    # Een soort uit de jaarlijst komt erbij, zonder maanden
+    more = build_species(cache, seen, lambda key: True, {"groups": {"vogels": [{"key": 4, "name": "Niet in de lijst"}]}})
+    assert [sp["months"] for sp in more if sp["id"] == "4"] == [[]]

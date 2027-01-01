@@ -113,10 +113,16 @@ def build_orchards(data, ring, buffer_m):
     return pois
 
 
+# Namen uit GBIF die op het scherm anders moeten: hoofdletters, en dubbelnamen van een soortgroep
+NAMES = {"Ijsvogel": "IJsvogel", "Grote canadese gans": "Grote Canadese gans", "Getande weegbree en grote weegbree": "Grote weegbree",
+         "Kattendoorn + kruipend stalkruid": "Kattendoorn", "Jakobskruiskruid en duinkruiskruid": "Jakobskruiskruid", "Gewone vos": "Vos"}
+
+
 def clean_name(name):
     """Soortnaam zoals hij op het scherm komt: eerste letter groot, de rest klein."""
     name = " ".join(str(name).split())
-    return name[:1].upper() + name[1:].lower()
+    name = name[:1].upper() + name[1:].lower()
+    return NAMES.get(name, name)
 
 
 def build_seen(raw):
@@ -136,7 +142,23 @@ def build_seen(raw):
     return months
 
 
-def build_species(cache, raw_seen, photo_exists):
+# Zinnen die voor een wandelaar niets zeggen: wie de wetenschappelijke naam wanneer publiceerde
+DULL = re.compile(r"wetenschappelijke naam[^.]{0,200}(gepubliceerd|beschreven|gegeven)|voor het eerst (wetenschappelijk )?(geldig )?(gepubliceerd|beschreven)|^Zie ook|^Voor (andere|het|de) [^.]{0,80}zie ")
+
+
+def lively_para(para):
+    """Een alinea zonder de zinnen uit DULL. Er wordt niets herschreven, alleen weggelaten."""
+    parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9])", para)
+    return " ".join(p for p in parts if not DULL.search(p))
+
+
+def lively(text):
+    """Een tekst van een of meer alinea's zonder de zinnen uit DULL."""
+    paras = [lively_para(p) for p in text.split("\n") if p.strip()]
+    return "\n\n".join(p for p in paras if p)
+
+
+def build_species(cache, raw_seen, photo_exists, year_list=None):
     """Het natuurboekje: per soort naam, groep, tekst, foto met maker en licentie, en de maanden waarin hij in de lijst staat.
 
     `cache` is cache/species.json, `raw_seen` is cache/seen.json, `photo_exists(key)` zegt of de foto er is.
@@ -146,6 +168,10 @@ def build_species(cache, raw_seen, photo_exists):
         for rows in groups.values():
             for row in rows:
                 months.setdefault(str(row["key"]), set()).add(int(month))
+    # Soorten uit de jaarlijst staan ook in het boekje, zonder maanden
+    for rows in ((year_list or {}).get("groups") or {}).values():
+        for row in rows:
+            months.setdefault(str(row["key"]), set())
     out = []
     for key, e in cache.items():
         if key not in months or e.get("group") not in GROUP_ORDER:
@@ -155,7 +181,9 @@ def build_species(cache, raw_seen, photo_exists):
             continue
         sp = {"id": key, "name": name, "sci": e.get("sci", ""), "group": e["group"], "months": sorted(months[key])}
         if e.get("text") and str(e.get("url", "")).startswith("https://nl.wikipedia.org/wiki/"):
-            sp["text"], sp["textUrl"] = e["text"], e["url"]
+            text = lively(e["text"])
+            if len(text) >= 60:
+                sp["text"], sp["textUrl"] = text, e["url"]
         photo = e.get("photo")
         if photo and photo_exists(key) and str(photo.get("page", "")).startswith("https://www.inaturalist.org/photos/"):
             sp["photo"] = {"by": photo.get("by", ""), "license": photo["license"], "page": photo["page"]}
